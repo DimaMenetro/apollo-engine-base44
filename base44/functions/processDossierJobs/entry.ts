@@ -1,4 +1,12 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.31';
+import { waitUntil } from 'base44:runtime';
+import { CONVERGENCE_MAP_SCHEMA, validateConvergenceMap, finalizeConvergenceMap, describeErrors } from '../../shared/convergenceContract.ts';
+import { dspRevision, espRevision } from '../../shared/sourceRevision.ts';
+import {
+  CONTRACT_VERSION, StageError, stageSchema, narrativeProperty, validateNarrative, validateConfidence,
+  assertValid, assertDependencies, validateForPromotion,
+} from './contract.ts';
+import * as context from './context.ts';
 
 /**
  * processDossierJobs — The queue worker (FIVE-STAGE Opus pipeline).
@@ -41,10 +49,23 @@ import { createClientFromRequest } from 'npm:@base44/sdk@0.8.31';
  *   transitions it queued -> running. We re-read immediately before flipping
  *   and skip any job already claimed by another tick.
  *
- *   Each stage persists ONLY its own fields into Subject.unified_dossier (merged
- *   over a fresh re-read so no stage clobbers a prior stage's output), then
- *   advances job.stage and requeues with a fresh attempt budget. The final
- *   stage marks the job complete and Subject.dossier_status = 'complete'.
+ *   Each stage persists ONLY its own fields into Subject.unified_dossier_draft
+ *   (merged over a fresh re-read so no stage clobbers a prior stage's output),
+ *   then advances job.stage and requeues with a fresh attempt budget. The final
+ *   stage promotes the complete draft and sets dossier_status = 'complete'.
+ *
+ * CONTRACT (Phase 9 — "the schema IS the contract"):
+ *   • Every stage schema is fully required; every output is validated BEFORE it
+ *     is written. A successful API response alone never advances a stage.
+ *   • A failed validation names the stage, field paths and reasons, keeps the
+ *     draft's completed stages, and retries only that stage (attempts cap).
+ *   • The job carries the DSP/ESP revisions the operator asked to synthesize;
+ *     the draft is bound to the job and those revisions at stage 1; every stage
+ *     and the promotion re-verify them (same-day revisions included). Revision
+ *     or binding mismatches fail immediately — retries cannot fix them.
+ *   • Stages 8–9 consume the validated sections 1–6 and convergence map.
+ *   • Promotion re-validates the complete dossier; the live dossier is never
+ *     replaced by an invalid draft and is untouched by any failure.
  */
 
 const STALE_RUNNING_MS = 5 * 60 * 1000; // running longer than this = presumed-dead worker, reclaimable
@@ -63,7 +84,13 @@ const STAGE_ORDER = [
   'confidence_methodology',
 ];
 
-Deno.serve(async (req) => {
+// Platform handler contract: `export default async function (req)`. The queue
+// logic stays in handleRequest, unchanged in structure.
+export default async function (req) {
+  return handleRequest(req);
+}
+
+const handleRequest = (async (req) => {
   try {
     const base44 = createClientFromRequest(req);
 
@@ -172,9 +199,9 @@ Deno.serve(async (req) => {
       // ── Execute ONE stage (one Opus call, well under 120s) ─────────────
       try {
         const subject = (await svc.entities.Subject.filter({ id: claimed.subject_id }))?.[0];
-        if (!subject) throw new Error('Subject not found for job');
+        if (!subject) throw new StageError('Subject not found for job', false);
 
-        await runStage(svc, subject, stage);
+        await runStage(svc, claimed, subject, stage);
 
         const nextIndex = STAGE_ORDER.indexOf(stage) + 1;
         const isFinal = nextIndex >= STAGE_ORDER.length;
@@ -197,16 +224,23 @@ Deno.serve(async (req) => {
           });
           // Subject stays 'running' — synthesis is still in progress.
           // Re-kick immediately so the next stage starts within seconds.
-          try { svc.functions.invoke('processDossierJobs', { job_id: claimed.id }, { headers: { 'X-Worker-Secret': Deno.env.get('WORKER_SECRET') || '' } }); } catch (_) { /* safety-net tick covers this */ }
+          // waitUntil keeps the worker alive until the kick is sent; a failed
+          // kick is harmless — the safety-net tick claims the queued stage.
+          waitUntil(Promise.resolve()
+            .then(() => svc.functions.invoke('processDossierJobs', { job_id: claimed.id }, { headers: { 'X-Worker-Secret': Deno.env.get('WORKER_SECRET') || '' } }))
+            .catch(() => { /* safety-net tick covers this */ }));
           processed.push({ job_id: claimed.id, result: `${stage}_done_queued_${nextStage}` });
         }
 
       } catch (err) {
         const attempts = claimed.attempts || 1;
         const maxAttempts = claimed.max_attempts || 5;
-        const message = `[stage: ${stage}] ${err.message || 'Synthesis failed'}`;
+        // Non-retryable (source revision changed, draft bound to another job,
+        // required earlier output missing): fail now instead of burning retries.
+        const terminal = err?.retryable === false;
+        const message = `[stage: ${stage}] ${err.message || 'Synthesis failed'}${terminal ? ' (not retried: a retry cannot fix this)' : ''}`;
 
-        if (attempts >= maxAttempts) {
+        if (terminal || attempts >= maxAttempts) {
           await svc.entities.DossierJob.update(claimed.id, {
             status: 'failed',
             completed_at: new Date().toISOString(),
@@ -242,9 +276,12 @@ Deno.serve(async (req) => {
 
 
 // ── STAGE DISPATCH ──────────────────────────────────────────────────────────
-async function runStage(svc, subject, stage) {
+// Source revisions and job/draft binding are verified BEFORE any LLM call, so a
+// mismatch costs nothing and can never reach the draft or the live dossier.
+async function runStage(svc, job, subject, stage) {
+  await verifySources(svc, job, subject, stage);
   switch (stage) {
-    case 'identity':               return runIdentity(svc, subject);
+    case 'identity':               return runIdentity(svc, job, subject);
     case 'psychodynamic':          return runPsychodynamic(svc, subject);
     case 'personality':            return runPersonality(svc, subject);
     case 'behavioral':             return runBehavioral(svc, subject);
@@ -252,67 +289,48 @@ async function runStage(svc, subject, stage) {
     case 'drivers':                return runDrivers(svc, subject);
     case 'convergence_map':        return runConvergenceMap(svc, subject);
     case 'final_assessment':       return runFinalAssessment(svc, subject);
-    case 'confidence_methodology': return runConfidenceMethodology(svc, subject);
-    default: throw new Error(`Unknown stage: ${stage}`);
+    case 'confidence_methodology': return runConfidenceMethodology(svc, job, subject);
+    default: throw new StageError(`Unknown stage: ${stage}`, false);
+  }
+}
+
+// ── SOURCE REVISION + JOB BINDING (Phase 9) ─────────────────────────────────
+async function verifySources(svc, job, subject, stage) {
+  if (!subject.dsp?.executive_summary || !subject.esoteric_profile?.execution_status) {
+    throw new StageError('the DSP or the Esoteric Profile is missing on the subject', false);
+  }
+  const current = { dsp: await dspRevision(subject.dsp), esp: await espRevision(subject.esoteric_profile) };
+  if (!job.dsp_revision || !job.esp_revision) {
+    if (stage !== 'identity') throw new StageError('this job carries no source revision (it predates Phase 9); re-request synthesis', false);
+    await svc.entities.DossierJob.update(job.id, { dsp_revision: current.dsp, esp_revision: current.esp });
+    job.dsp_revision = current.dsp;
+    job.esp_revision = current.esp;
+  }
+  if (current.dsp !== job.dsp_revision) {
+    throw new StageError(`the DSP changed after this synthesis was requested (requested ${job.dsp_revision}, now ${current.dsp}); nothing was promoted — re-synthesize`, false);
+  }
+  if (current.esp !== job.esp_revision) {
+    throw new StageError(`the Esoteric Profile changed after this synthesis was requested (requested ${job.esp_revision}, now ${current.esp}); nothing was promoted — re-synthesize`, false);
+  }
+  if (stage !== 'identity') {
+    const draft = subject.unified_dossier_draft || {};
+    if (draft.job_id !== job.id) {
+      throw new StageError(`the staged draft belongs to ${draft.job_id ? `job ${draft.job_id}` : 'no job'}, not this job; restart synthesis`, false);
+    }
+    if (draft.source_revision?.dsp !== job.dsp_revision || draft.source_revision?.esp !== job.esp_revision) {
+      throw new StageError('the staged draft was built from different source revisions; restart synthesis', false);
+    }
   }
 }
 
 
-// ── FULL CONTEXT (identical for every stage — no trimming, ever) ────────────
-function buildSynthesisContext(subject) {
-  const dsp = subject.dsp;
-  const esp = subject.esoteric_profile;
-  const subjectName = subject.name || 'Unknown Subject';
-
-  const dspSummary = buildDSPSummary(dsp);
-  const espSummary = buildEsotericSummary(esp);
-
-  const systemContext = `You are a senior integrative analyst. You have two independent assessments of the same subject on your desk:
-
-1. DEFINITIVE SUBJECT PROFILE (DSP) — Empirical, data-driven psychological portrait derived from multimodal behavioral analysis (text, audio, video, behavioral data, handwriting).
-2. ESOTERIC INTELLIGENCE PROFILE (ESP) — Symbolic, archetypal portrait derived from astrological and numerological analysis.
-
-Your task is NOT to summarize them separately or concatenate them. Your task is to SYNTHESIZE them into a single unified document written in ONE authoritative voice, as if you had access to both knowledge domains simultaneously.
-
-CRITICAL RULES:
-- Write as one analyst who sees through both lenses, not as a reporter quoting two sources
-- When the two lenses agree, state the finding with strengthened confidence and note that convergence
-- When they diverge, declare the tension explicitly and explain what the disagreement reveals
-- PRESERVE all quantitative data: Big Five scores, probability percentages, CI ranges, transit names, numerological values, personal year numbers
-- Every section must weave empirical and symbolic insights together, not present them sequentially
-- The tone should be analytical, authoritative, and psychologically sophisticated
-
-SUBJECT: ${subjectName}`;
-
-  return { systemContext, dspSummary, espSummary };
-}
-
-// Full DSP+ESP data block appended verbatim to every stage prompt.
-function dataBlock(dspSummary, espSummary) {
-  return `
-
-DSP DATA:
-${dspSummary}
-
-ESOTERIC DATA:
-${espSummary}`;
-}
-
-// ── EVIDENCE-ADAPTIVE MODEL SELECTION ───────────────────────────────────────
-// Subjects with dense DSP+ESP evidence get Opus 4.8 (maximum synthesis depth);
-// lighter subjects get Sonnet (claude-sonnet-5) to conserve integration credits
-// without degrading fidelity — the full context is ALWAYS sent either way.
-const DENSE_EVIDENCE_CHARS = 12000;
-
-function pickSynthesisModel(subject) {
-  const size = (buildDSPSummary(subject.dsp || {}) + buildEsotericSummary(subject.esoteric_profile || {})).length;
-  return size >= DENSE_EVIDENCE_CHARS ? 'claude_opus_4_8' : 'claude-sonnet-5';
-}
-
-const llmSynth = (svc, subject, prompt, schema) => svc.integrations.Core.InvokeLLM({
-  model: pickSynthesisModel(subject),
+// ── LLM CALL — every stage schema is fully required (Phase 9) ───────────────
+// Full DSP+ESP context, summaries and model selection live in ./context.ts
+// (moved verbatim; context is only ever added to, never trimmed).
+const llmSynth = (svc, subject, prompt, properties) => svc.integrations.Core.InvokeLLM({
+  model: context.pickSynthesisModel(subject),
   prompt,
-  response_json_schema: { type: 'object', properties: schema }
+  response_json_schema: stageSchema(properties),
 });
 
 const unwrapLLM = (r) => r?.response ?? r;
@@ -329,292 +347,158 @@ async function mergeDossier(svc, subjectId, fields, reset = false) {
   });
 }
 
-
 // Every narrative stage shares this preamble — one section per Opus call.
 function narrativePrompt(subject, sectionInstruction) {
-  const { systemContext, dspSummary, espSummary } = buildSynthesisContext(subject);
-  return `${systemContext}${dataBlock(dspSummary, espSummary)}
+  const { systemContext, dspSummary, espSummary } = context.buildSynthesisContext(subject);
+  return `${systemContext}${context.dataBlock(dspSummary, espSummary)}
 
 Produce the following unified section. It must integrate BOTH lenses into a single woven narrative:
 
 ${sectionInstruction}`;
 }
 
-// ── STAGE 1 — identity: unified identity portrait ───────────────────────────
-async function runIdentity(svc, subject) {
-  const dsp = subject.dsp;
-  const esp = subject.esoteric_profile;
-  const today = new Date().toISOString().split('T')[0];
+// Generate → validate → write. Nothing reaches the draft unless it passes.
+async function runNarrativeStage(svc, subject, stage, field, instruction, extra = {}) {
+  const out = unwrapLLM(await llmSynth(svc, subject, narrativePrompt(subject, instruction), narrativeProperty(field)));
+  assertValid(stage, validateNarrative(field, out?.[field]));
+  await mergeDossier(svc, subject.id, { ...extra, [field]: out[field] }, stage === 'identity');
+}
 
-  const prompt = narrativePrompt(subject,
-    `UNIFIED IDENTITY PORTRAIT (4-5 paragraphs): Merge the DSP executive summary with the esoteric inquiry frame and unified emotional synthesis. Who IS this person when seen through both lenses simultaneously?`);
-
-  const out = unwrapLLM(await llmSynth(svc, subject, prompt, { unified_identity_portrait: { type: 'string' } }));
-
-  await mergeDossier(svc, subject.id, {
-    date_synthesized: today,
-    dsp_source_date: dsp.date_of_synthesis || '',
-    esoteric_source_date: esp.date_executed || '',
-    unified_identity_portrait: out.unified_identity_portrait || '',
-  }, true); // reset=true — first stage always starts a clean draft
+// ── STAGE 1 — identity: unified identity portrait (binds the draft) ─────────
+async function runIdentity(svc, job, subject) {
+  await runNarrativeStage(svc, subject, 'identity', 'unified_identity_portrait',
+    `UNIFIED IDENTITY PORTRAIT (4-5 paragraphs): Merge the DSP executive summary with the esoteric inquiry frame and unified emotional synthesis. Who IS this person when seen through both lenses simultaneously?`,
+    {
+      job_id: job.id,
+      source_revision: { dsp: job.dsp_revision, esp: job.esp_revision },
+      contract_version: CONTRACT_VERSION,
+      date_synthesized: new Date().toISOString().split('T')[0],
+      dsp_source_date: subject.dsp.date_of_synthesis || '',
+      esoteric_source_date: subject.esoteric_profile.date_executed || '',
+    });
 }
 
 // ── STAGE 2 — psychodynamic: psychodynamic architecture ─────────────────────
 async function runPsychodynamic(svc, subject) {
-  const prompt = narrativePrompt(subject,
+  await runNarrativeStage(svc, subject, 'psychodynamic', 'psychodynamic_architecture',
     `PSYCHODYNAMIC ARCHITECTURE (3-4 paragraphs): Merge DSP cognitive architecture (thinking style, epistemic requirements, defense mechanisms) with the astrological interpretation. How do the subject's cognitive patterns align with or diverge from their planetary activations?`);
-
-  const out = unwrapLLM(await llmSynth(svc, subject, prompt, { psychodynamic_architecture: { type: 'string' } }));
-
-  await mergeDossier(svc, subject.id, {
-    psychodynamic_architecture: out.psychodynamic_architecture || '',
-  });
 }
 
 // ── STAGE 3 — personality: personality & archetypal resonance ───────────────
 async function runPersonality(svc, subject) {
-  const prompt = narrativePrompt(subject,
+  await runNarrativeStage(svc, subject, 'personality', 'personality_archetypal_resonance',
     `PERSONALITY & ARCHETYPAL RESONANCE (3-4 paragraphs): Merge the Big Five personality matrix with the numerological interpretation. Reference specific scores alongside cycle positions. Where does the empirical personality confirm or challenge the archetypal structure?`);
-
-  const out = unwrapLLM(await llmSynth(svc, subject, prompt, { personality_archetypal_resonance: { type: 'string' } }));
-
-  await mergeDossier(svc, subject.id, {
-    personality_archetypal_resonance: out.personality_archetypal_resonance || '',
-  });
 }
 
 // ── STAGE 4 — behavioral: behavioral topology ───────────────────────────────
 async function runBehavioral(svc, subject) {
-  const prompt = narrativePrompt(subject,
+  await runNarrativeStage(svc, subject, 'behavioral', 'behavioral_topology',
     `BEHAVIORAL TOPOLOGY (3-4 paragraphs): Merge behavioral patterns with the threshold assessment. Is the subject's observed behavioral loop congruent with their esoteric phase? What does the combination reveal?`);
-
-  const out = unwrapLLM(await llmSynth(svc, subject, prompt, { behavioral_topology: { type: 'string' } }));
-
-  await mergeDossier(svc, subject.id, {
-    behavioral_topology: out.behavioral_topology || '',
-  });
 }
 
 // ── STAGE 5 — predictive: predictive convergence model ──────────────────────
 async function runPredictive(svc, subject) {
-  const prompt = narrativePrompt(subject,
+  await runNarrativeStage(svc, subject, 'predictive', 'predictive_convergence_model',
     `PREDICTIVE CONVERGENCE MODEL (3-4 paragraphs): Merge the SUBJECT SIMULATIONS with the esoteric strategic translation. CRITICAL: these simulations are the subject's cognitive architecture run forward, not restated history. Preserve that fidelity — carry through the multi-step behavioral TRAJECTORIES (the sequences, not just their headline outcomes), the architecture mechanisms that generate them, the branch conditions that would divert the subject onto an alternative path, and the accelerants/interrupters that would speed up or break each sequence. Do NOT collapse a simulation into "trigger → outcome → probability"; the sequence is the product and probability is only supporting information. Preserve the distinction between pattern_recurrence and forward_inference, and note where the model is least certain. Then: where do the architecture-derived trajectories and the esoteric guidance point in the same direction, and where do they diverge?`);
-
-  const out = unwrapLLM(await llmSynth(svc, subject, prompt, { predictive_convergence_model: { type: 'string' } }));
-
-  await mergeDossier(svc, subject.id, {
-    predictive_convergence_model: out.predictive_convergence_model || '',
-  });
 }
 
 // ── STAGE 6 — drivers: core drivers & shadow material ───────────────────────
 async function runDrivers(svc, subject) {
-  const prompt = narrativePrompt(subject,
+  await runNarrativeStage(svc, subject, 'drivers', 'core_drivers_shadow',
     `CORE DRIVERS & SHADOW MATERIAL (2-3 paragraphs): Merge motivations/fears with the limitation statement. What drives this person at the deepest level when both lenses are applied?`);
-
-  const out = unwrapLLM(await llmSynth(svc, subject, prompt, { core_drivers_shadow: { type: 'string' } }));
-
-  await mergeDossier(svc, subject.id, {
-    core_drivers_shadow: out.core_drivers_shadow || '',
-  });
 }
 
-
-// ── STAGE 3 — convergence_map: convergence/divergence analysis ──────────────
+// ── STAGE 7 — convergence_map: fully typed, validated before persistence ────
 async function runConvergenceMap(svc, subject) {
-  const { systemContext, dspSummary, espSummary } = buildSynthesisContext(subject);
+  const { systemContext, dspSummary, espSummary } = context.buildSynthesisContext(subject);
 
-  const prompt = `${systemContext}${dataBlock(dspSummary, espSummary)}
+  const prompt = `${systemContext}${context.dataBlock(dspSummary, espSummary)}
 
-Produce the CONVERGENCE MAP — analyze where the two lenses agree and disagree:
-   - convergence_points: Array of 4-6 objects. Each has: domain (string), dsp_evidence (what the DSP shows), esoteric_evidence (what the ESP shows), significance (why their agreement matters), confidence (0-100).
-   - divergence_points: Array of 2-4 objects. Each has: domain (string), dsp_position (what DSP says), esoteric_position (what ESP says), arbitration (your integrative judgment on what the divergence reveals), tension_value (low/medium/high — how significant is the disagreement).
-   - overall_alignment_score: Integer 0-100 representing how aligned the two lenses are overall.`;
+${context.buildEvidenceBasis(subject)}
 
-  const schema = {
-    convergence_map: {
-      type: 'object',
-      properties: {
-        convergence_points: { type: 'array', items: { type: 'object' } },
-        divergence_points: { type: 'array', items: { type: 'object' } },
-        overall_alignment_score: { type: 'number' }
-      }
-    },
-  };
+Produce the CONVERGENCE MAP — where the two lenses independently agree and where they disagree. Every field of every entry is required and must be substantive and specific; never output placeholders or generic labels.
+   - convergence_points: 4-6 entries where the evidence supports them. Each has: domain (a specific analytical domain), dsp_evidence (the specific DSP finding, citing its values), esoteric_evidence (the specific ESP finding, citing its values), significance (why this independent agreement matters), confidence (integer 0-100: how strongly the agreement is supported).
+   - divergence_points: 2-4 entries where the evidence supports them. Each has: domain, dsp_position (what the DSP says), esoteric_position (what the ESP says), arbitration (your integrative judgment on what the divergence reveals), tension_value (exactly one of: low, medium, high).
+   - overall_alignment_score: Integer 0-100 representing how aligned the two lenses are overall. 0 is a legitimate value; never use it to mean "unknown".
+   - convergence_shortfall: an empty string when you provide at least 4 convergence points; otherwise the explicit evidentiary basis for providing fewer.
+   - divergence_shortfall: an empty string when you provide at least 2 divergence points; otherwise the explicit evidentiary basis for providing fewer.
+Rules: never fabricate agreement or disagreement to reach a count. Each entry must rest on a different underlying observation — never cite the same DSP or ESP observation in two entries. Agreement the ESP could have absorbed from the DSP (see SOURCE INTEGRITY) is not independent convergence. Values listed under ESP internal inconsistencies may not be used in any entry.`;
 
-  const out = unwrapLLM(await llmSynth(svc, subject, prompt, schema));
+  const out = unwrapLLM(await llmSynth(svc, subject, prompt, { convergence_map: CONVERGENCE_MAP_SCHEMA }));
+  assertValid('convergence_map', validateConvergenceMap(out?.convergence_map).errors);
 
   await mergeDossier(svc, subject.id, {
-    convergence_map: out.convergence_map || { convergence_points: [], divergence_points: [], overall_alignment_score: 0 },
+    convergence_map: finalizeConvergenceMap(out.convergence_map),
   });
 }
 
-
-// ── STAGE 4 — final_assessment: the single-voice definitive portrait ────────
+// ── STAGE 8 — final_assessment: consumes sections 1–6 + the validated map ───
 async function runFinalAssessment(svc, subject) {
-  const { systemContext, dspSummary, espSummary } = buildSynthesisContext(subject);
+  const draft = subject.unified_dossier_draft || {};
+  assertDependencies('final_assessment', draft);
+  const { systemContext, dspSummary, espSummary } = context.buildSynthesisContext(subject);
 
-  const prompt = `${systemContext}${dataBlock(dspSummary, espSummary)}
+  const prompt = `${systemContext}${context.dataBlock(dspSummary, espSummary)}
 
-Produce the FINAL UNIFIED ASSESSMENT (4-6 dense paragraphs): The single-voice definitive portrait of this subject. This is the culmination. It should read as if one brilliant analyst wrote it from complete knowledge. Reference specific data points from both domains naturally. This is the document that makes separate DSP and ESP reports unnecessary.`;
+${context.buildEvidenceBasis(subject)}${context.completedSynthesisBlock(draft)}
 
-  const schema = {
-    final_unified_assessment: { type: 'string' },
-  };
+Produce the FINAL UNIFIED ASSESSMENT (4-6 dense paragraphs): The single-voice definitive portrait of this subject. This is the culmination. It should read as if one brilliant analyst wrote it from complete knowledge. Reference specific data points from both domains naturally. This is the document that makes separate DSP and ESP reports unnecessary.
+It must be consistent with the completed sections and the validated convergence map above: carry each convergence at its stated confidence, and account explicitly for every divergence point as an unresolved tension — what it leaves open and how it limits the portrait — rather than smoothing it over. Name any shortfall and any source inconsistency as a limitation, never as a trait.`;
 
-  const out = unwrapLLM(await llmSynth(svc, subject, prompt, schema));
+  const out = unwrapLLM(await llmSynth(svc, subject, prompt, narrativeProperty('final_unified_assessment')));
+  assertValid('final_assessment', validateNarrative('final_unified_assessment', out?.final_unified_assessment));
 
   await mergeDossier(svc, subject.id, {
-    final_unified_assessment: out.final_unified_assessment || '',
+    final_unified_assessment: out.final_unified_assessment,
   });
 }
 
+// ── STAGE 9 — confidence_methodology: consumes everything; ATOMIC PROMOTION ─
+async function runConfidenceMethodology(svc, job, subject) {
+  const draft = subject.unified_dossier_draft || {};
+  assertDependencies('confidence_methodology', draft, { needFinal: true });
+  const { systemContext, dspSummary, espSummary } = context.buildSynthesisContext(subject);
 
-// ── STAGE 5 — confidence_methodology: confidence + note; COMPLETE ───────────
-async function runConfidenceMethodology(svc, subject) {
-  const { systemContext, dspSummary, espSummary } = buildSynthesisContext(subject);
+  const prompt = `${systemContext}${context.dataBlock(dspSummary, espSummary)}
 
-  const prompt = `${systemContext}${dataBlock(dspSummary, espSummary)}
+${context.buildEvidenceBasis(subject)}${context.completedSynthesisBlock(draft, { includeFinal: true })}
 
 Having synthesized this subject through both empirical and esoteric lenses, produce:
 
-1. SYNTHESIS CONFIDENCE: Integer 0-100 — your confidence in this synthesis.
+1. SYNTHESIS CONFIDENCE: Integer 0-100 — your confidence in this synthesis. Derive it from the evidence quality and coverage (EVIDENCE BASIS), the independence of the two lenses (SOURCE INTEGRITY), the number and tension of unresolved divergences, any shortfall, and any source inconsistency. Agreement between sources that are not independent must not raise it.
 
-2. SYNTHESIS METHODOLOGY NOTE: 2-3 sentences on how the synthesis was conducted, what was prioritized, and any caveats.`;
+2. SYNTHESIS METHODOLOGY NOTE: 2-4 sentences on how the synthesis was conducted, what was prioritized, and the specific caveats that set the confidence (coverage gaps, independence limits, unresolved tensions, source inconsistencies).`;
 
-  const schema = {
-    synthesis_confidence: { type: 'number' },
-    synthesis_methodology_note: { type: 'string' },
+  const out = unwrapLLM(await llmSynth(svc, subject, prompt, {
+    synthesis_confidence: { type: 'integer', minimum: 0, maximum: 100 },
+    ...narrativeProperty('synthesis_methodology_note'),
+  }));
+  assertValid('confidence_methodology', [
+    ...validateConfidence(out?.synthesis_confidence),
+    ...validateNarrative('synthesis_methodology_note', out?.synthesis_methodology_note),
+  ]);
+
+  // ATOMIC PROMOTION: fresh read → re-verify revisions and job binding →
+  // validate the COMPLETE dossier → replace the live dossier in ONE write.
+  // The prior dossier stays intact and visible until this exact moment.
+  const fresh = (await svc.entities.Subject.filter({ id: subject.id }))?.[0];
+  if (!fresh) throw new StageError('Subject not found at promotion', false);
+  await verifySources(svc, job, fresh, 'confidence_methodology');
+
+  const dossier = {
+    ...fresh.unified_dossier_draft,
+    synthesis_confidence: out.synthesis_confidence,
+    synthesis_methodology_note: out.synthesis_methodology_note,
+    contract_version: CONTRACT_VERSION,
+    validated_at: new Date().toISOString(),
   };
+  const errors = validateForPromotion(dossier);
+  if (errors.length) throw new StageError(`promotion refused — the complete dossier failed validation: ${describeErrors(errors)}`, false);
 
-  const out = unwrapLLM(await llmSynth(svc, subject, prompt, schema));
-
-  // ATOMIC PROMOTION: merge the final fields into the draft, then promote the
-  // COMPLETE draft to the live unified_dossier in one write. The prior dossier
-  // stays intact and visible until this exact moment.
-  const draft = (await svc.entities.Subject.filter({ id: subject.id }))?.[0]?.unified_dossier_draft || {};
   await svc.entities.Subject.update(subject.id, {
-    unified_dossier: {
-      ...draft,
-      synthesis_confidence: out.synthesis_confidence || 0,
-      synthesis_methodology_note: out.synthesis_methodology_note || '',
-    },
+    unified_dossier: dossier,
     unified_dossier_draft: {},
     dossier_status: 'complete',
     dossier_error: '',
   });
-}
-
-
-// ── HELPER: Build structured DSP summary ────────────────────────────────
-function buildDSPSummary(dsp) {
-  const parts = [];
-
-  parts.push(`CLASSIFICATION: ${dsp.classification || 'Not classified'}`);
-  parts.push(`CONFIDENCE: ${dsp.confidence_score || 0}% — ${dsp.confidence_justification || 'No justification'}`);
-
-  if (dsp.executive_summary) {
-    parts.push(`\nEXECUTIVE SUMMARY:\n${dsp.executive_summary}`);
-  }
-
-  if (dsp.personality_matrix) {
-    const traits = ['openness', 'conscientiousness', 'extraversion', 'agreeableness', 'neuroticism'];
-    const traitLines = traits.map(tr => {
-      const d = dsp.personality_matrix[tr];
-      if (!d) return null;
-      return `  ${tr.toUpperCase()}: ${d.score}/100 (${d.label}) — ${d.evidence || 'No evidence'}`;
-    }).filter(Boolean);
-    if (traitLines.length) {
-      parts.push(`\nPERSONALITY MATRIX (Big Five):\n${traitLines.join('\n')}`);
-    }
-  }
-
-  if (dsp.cognitive_architecture) {
-    const ca = dsp.cognitive_architecture;
-    const caLines = [];
-    if (ca.thinking_style) caLines.push(`  Thinking Style: ${ca.thinking_style}`);
-    if (ca.epistemic_requirements) caLines.push(`  Epistemic Requirements: ${ca.epistemic_requirements}`);
-    if (ca.defense_mechanisms) caLines.push(`  Defense Mechanisms: ${ca.defense_mechanisms}`);
-    if (ca.sub_sections?.length) {
-      ca.sub_sections.forEach(s => caLines.push(`  ${s.title}: ${s.content}`));
-    }
-    if (caLines.length) parts.push(`\nCOGNITIVE ARCHITECTURE:\n${caLines.join('\n')}`);
-  }
-
-  if (dsp.behavioral_patterns?.length) {
-    const bpLines = dsp.behavioral_patterns.map(p => `  [${p.label}] ${p.description} (Context: ${p.context})`);
-    parts.push(`\nBEHAVIORAL PATTERNS:\n${bpLines.join('\n')}`);
-  }
-
-  if (dsp.action_response_matrix?.length) {
-    // Full subject-simulation fidelity: the trajectory SEQUENCE is the product,
-    // not the probability. Reducing these to "trigger → outcome → 82%" would
-    // discard the architecture-derived forward model the DSP just built.
-    const armLines = dsp.action_response_matrix.map((p, i) => {
-      const lines = [];
-      const prob = p.probability ? `${p.probability}%` : '?';
-      const ci = p.confidence_interval ? ` [range: ${p.confidence_interval.lower}-${p.confidence_interval.upper}]` : '';
-      lines.push(`  SIMULATION ${i + 1} — SCENARIO: ${p.trigger || p.scenario || '?'}`);
-      if (p.inference_class) lines.push(`    Inference class: ${p.inference_class}`);
-      if (p.context) lines.push(`    Context: ${p.context}`);
-      if (p.observed_basis) lines.push(`    Observed basis (mechanism source): ${p.observed_basis}`);
-      if (p.architecture_mechanism) lines.push(`    Architecture mechanism: ${p.architecture_mechanism}`);
-      if (p.trajectory?.length) {
-        lines.push(`    Predicted trajectory:`);
-        p.trajectory.forEach((step, si) => lines.push(`      ${si + 1}. ${step}`));
-      }
-      if (p.branches?.length) {
-        lines.push(`    Alternative branches:`);
-        p.branches.forEach(b => lines.push(`      IF ${b.condition} → ${b.path}`));
-      }
-      if (p.accelerants) lines.push(`    Accelerants: ${p.accelerants}`);
-      if (p.interrupters) lines.push(`    Interrupters: ${p.interrupters}`);
-      if (p.least_certain) lines.push(`    Least certain: ${p.least_certain}`);
-      lines.push(`    Headline outcome: ${p.predicted_behavior || p.response || '?'} (P=${prob}${ci})`);
-      if (p.temporal_factors) lines.push(`    Temporal factors: ${p.temporal_factors}`);
-      return lines.join('\n');
-    });
-    parts.push(`\nSUBJECT SIMULATIONS (architecture run forward — the sequence is the product, probability is supporting information):\n${armLines.join('\n')}`);
-  }
-
-  if (dsp.motivations?.length) parts.push(`\nMOTIVATIONS: ${dsp.motivations.join('; ')}`);
-  if (dsp.fears?.length) parts.push(`FEARS: ${dsp.fears.join('; ')}`);
-
-  if (dsp.final_assessment) {
-    parts.push(`\nFINAL ASSESSMENT:\n${dsp.final_assessment}`);
-  }
-
-  return parts.join('\n');
-}
-
-
-// ── HELPER: Build structured Esoteric summary ───────────────────────────
-function buildEsotericSummary(esp) {
-  const parts = [];
-
-  parts.push(`FIDELITY: ${esp.input_fidelity || 'UNKNOWN'}`);
-  parts.push(`EXECUTION STATUS: ${esp.execution_status || 'UNKNOWN'}`);
-  parts.push(`DATE: ${esp.date_executed || 'Unknown'}`);
-
-  if (esp.inquiry_frame) parts.push(`\nINQUIRY FRAME:\n${esp.inquiry_frame}`);
-  if (esp.astrological_interpretation) parts.push(`\nASTROLOGICAL INTERPRETATION (Node Alpha):\n${esp.astrological_interpretation}`);
-  if (esp.numerological_interpretation) parts.push(`\nNUMEROLOGICAL INTERPRETATION (Node Beta):\n${esp.numerological_interpretation}`);
-  if (esp.unified_emotional_synthesis) parts.push(`\nUNIFIED EMOTIONAL SYNTHESIS:\n${esp.unified_emotional_synthesis}`);
-  if (esp.threshold_assessment) parts.push(`\nTHRESHOLD ASSESSMENT:\n${esp.threshold_assessment}`);
-  if (esp.strategic_translation) parts.push(`\nSTRATEGIC TRANSLATION:\n${esp.strategic_translation}`);
-  if (esp.limitation_statement) parts.push(`\nLIMITATION STATEMENT:\n${esp.limitation_statement}`);
-
-  if (esp.sme_validation) {
-    const v = esp.sme_validation;
-    const checks = [
-      `Astrology Governed Timing: ${v.astrology_governed_timing ? 'PASS' : 'FAIL'}`,
-      `Numerology Governed Structure: ${v.numerology_governed_structure ? 'PASS' : 'FAIL'}`,
-      `Emotional Depth Prioritized: ${v.emotional_depth_prioritized ? 'PASS' : 'FAIL'}`,
-      `Practical Translation: ${v.practical_translation_achieved ? 'PASS' : 'FAIL'}`,
-      `Generic Drift Avoided: ${v.generic_horoscope_drift_avoided ? 'PASS' : 'FAIL'}`,
-    ];
-    parts.push(`\nSME VALIDATION: ${v.execution_status || 'UNKNOWN'}\n  ${checks.join('\n  ')}`);
-  }
-
-  return parts.join('\n');
 }

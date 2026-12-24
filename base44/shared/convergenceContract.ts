@@ -218,6 +218,19 @@ export function finalizeConvergenceMap(map) {
   };
 }
 
+// Generic substance checks reused by the dossier narrative stages.
+export function validateText(path, value, minChars, minWords) {
+  const errors = [];
+  checkText(errors, path, value, minChars, minWords);
+  return errors;
+}
+
+export function validateInteger(path, value, min, max) {
+  const errors = [];
+  checkInteger(errors, path, value, min, max);
+  return errors;
+}
+
 export function describeErrors(errors, limit = 8) {
   const shown = errors.slice(0, limit).map((e) => `${e.path}: ${e.reason}`).join('; ');
   return errors.length > limit ? `${shown}; … ${errors.length - limit} more` : shown;
