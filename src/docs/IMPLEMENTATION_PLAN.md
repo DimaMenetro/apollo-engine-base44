@@ -5,6 +5,100 @@
 
 ---
 
+## PHASE 9 — Dossier Contract Integrity & Analytical Dependency Repair 🔲 IN PROGRESS (planned 2026-12-24, before any code edit)
+
+**Trigger (Daionae, persisted record):** Caden's 2026-12-24 dossier was marked complete with Lens Alignment 72/100, five convergence and three divergence objects, and all 40 constituent values null. App and PDF carry no substantive entries. The 2026-08-11 export page 2 showed 76% with three "Domain" placeholders under convergence and one under divergence.
+
+Evidence classes used below: **[live]** read from Base44 or a live provider call · **[controlled]** reproduction with synthetic data · **[static]** code or git inspection · **[inference]** best-supported explanation, not reproduced.
+
+### Verified findings
+
+**F1 Generation contract [static, git].** Every version of `runConvergenceMap` since the worker was created (a338dd3, 2026-07-07 → a2f244e, 2026-08-11 → current) declares `convergence_points` and `divergence_points` as `items: { type: 'object' }` with no properties. The stage schema has no `required`. The worker substitutes `{ convergence_points: [], divergence_points: [], overall_alignment_score: 0 }` when the map is absent. The legacy `synthesizeDossier` carried the same contract from 2026-04-07. The 2026-08-11 lesson was applied to the DSP schema only; the dossier contracts were never swept for the same defect class.
+
+**F2 First point of information loss [controlled].** The exact historical contract, sent with the historical prompt and a synthetic DSP/ESP fixture, returned `[{},{}]` / `[{},{}]` (claude_opus_4_8) and `[{}]` / `[{}]` (claude-sonnet-5), score 0, in about 2 s. The same prompt with a fully typed contract returned 4/3 (Opus 4.8, 18.7 s) and 5/4 (Sonnet 5, 26.5 s) fully populated entries. The prose named the fields, but the grammar permitted none. This is reproduction, not historical proof: the raw historical responses were never logged.
+
+**F3 Storage boundary [live, temporary record created and deleted].** `unified_dossier_draft` (`additionalProperties: true`) stores `{}` items unchanged. Promotion into `unified_dossier` (declared item properties) fills every declared key with `null`. This produces exactly the 40-null pattern, and the score passes through untouched.
+
+**F4 Boundary trace (Caden, 2026-12-24).** Raw response: `{}` items [controlled]. `unwrapLLM`: pass-through [static]. Worker normalization: pass-through, because an object was present [static]. Draft write and fresh draft read: `{}` [live, F3]. Promotion: platform null-fill [live, F3]. Fresh Subject read: 5 + 3 null objects, 72 [live]. App: "Convergence Points (5)" and "(3)" render as empty cards, with no score or tension badge and a 72 arc [static]. Radar: every entry skipped by `!pt.domain`, so it is hidden [static]. PDF: `cp.domain || 'Domain'` prints "Domain" eight times beside a 72% bar [static]. Draft after promotion: `{}`, cleared [live].
+
+**F5 August 11 export [static + live job records].** The UI called `enqueueDossierSynthesis`, so the worker at a2f244e (bare contract) produced it. The export's `'Domain'` fallback has existed since 2026-05-24. Caden had three completed jobs that day (00:37, 04:23, 10:05 UTC). Entity version history is unavailable (`needs_upgrade`), so the Aug 11 record cannot be read. The cause is established as the same by code history plus reproduction, not by the historical record itself.
+
+**F6 Second failure mode [live, read-only].** Kenneth Espree's dossier (2026-07-30) stores `{[], [], 0}`, identical to the manufactured fallback, and the app shows 0% alignment. Dossiers produced before 2026-07-10 (Opus 4.6) are populated under the same contract, so the defect was latent and model-dependent.
+
+**F7 Analytical dependencies [static].** Stages 8 (final assessment) and 9 (confidence and methodology) receive only the DSP + ESP context, never the convergence map or sections 1–6. `synthesis_confidence || 0` and `|| ''` manufacture values.
+
+**F8 Source revision identity [static + live].** Only dates are recorded (`dsp_source_date`, `esoteric_source_date`, day granularity), so same-day revisions are undetectable. Caden's dossier text cites the current DSP exactly (O74 C38 A55 N71, 87%, simulations 78/72/54/70/65), and the Subject was last written at promotion (21:17:22), so the saved sections were built from the current DSP revision.
+
+**F9 ESP discrepancies [live read + independent calculation; Meeus Sun ch. 25, Moon ch. 47 full table, America/Chicago CST UTC−6].**
+
+| Item | Inquiry frame (call A) | Node Alpha/Beta (call B) | Independent calculation | Class |
+|---|---|---|---|---|
+| Moon | Pisces 19°40′ | Aries ~14° | **Pisces 21°48′** | calculation errors during generation (B wrong sign; A degree off ~2°) |
+| Ascendant | Aquarius 24°22′ | Aquarius ~18° | **Aquarius 18°24′** | calculation error during generation (A off ~6°) |
+| Expression | 4 | 1 | **4** (85 → 13 → 4) | calculation error during generation (B) |
+| Sun / Life Path / Soul Urge / Personal Year 2026 | Sag 20°15′ / 9 / 3 / 7 | — | Sag 20°06′ / 9 / 3 / 7 | consistent |
+| Identity | subject record "Caden" | ESP birth name "Lorne Patrick Smith" | no other subject shares these inputs; DSP/analysis name "Caden" 103×, the birth name 0× | **conflicting inputs, unresolved — operator must confirm; not changed** |
+
+The root cause of the calculation errors is structural: four parallel LLM calls each recompute natal and numerological facts, and only the Personal Year is pre-computed. These are not genuine disagreements between the empirical and symbolic lenses. The ESP generator also injects the first 600 characters of the DSP executive summary into every ESP call (silent truncation plus DSP→ESP conditioning), so DSP–ESP agreement on those themes is not independent corroboration. The dossier propagated the inconsistent values: "Pisces Moon (19°40′)", "Expression 1 or 4", "Ascendant 18°–24°22′", and Saturn-conjunct-Moon and Uranus-square-Moon claims built on the inconsistent Moon.
+
+**F10 Phase 8 media for Caden.**
+
+- **The file has an audio track, and it is silent [live, container inspection].** The track is AAC-LC, 44.1 kHz stereo, 143.476 s, 6,179 frames, every frame exactly 6 bytes (2.07 kbps), which is digital silence for the full duration. The video track is HEVC 1320×2868, 143.455 s. Movie duration is 143.438 s, which is the stored duration and came from the video element.
+- **Neither audio operation reached Hume [live, analyzeMedia logs 21:05–21:08 UTC].** The logs show three transcript calls and six `measure_faces` requests (24, 24, 24, 24, 24 and 23 frames, 0 faces). There is no `measure_speech` request, so neither speech expression nor Audio Decisions reached Hume.
+- **Failure point [inference].** `measureVoice` → `blob.arrayBuffer()` on the 176 MB blob. "The I/O read operation failed." is WebKit's NotReadableError wording. Decode errors would carry `decodeToMono16k`'s own message, and request errors surface axios or server text. Classification: browser read failure. It was not absent audio, codec, malformed media, request failure or provider failure. Because the audio is silent, a successful read would also have produced no speech. Not reproduced; that requires the operator's browser.
+- **Confidence 0.99 [live + static].** It is the model's certainty that nothing was measurable. It did not raise the DSP: the justification cites the absence as a reduction. Nothing structural prevents misuse: `detectConflicts` compares raw confidences across possibly mixed scales, and the DSP context receives 0.99 unlabeled.
+- **Old fabricated claims [live].** No surviving occurrence in DSP, simulations, dossier, ESP or conflicts. One lexical "micro-expression" in the dossier means graduated self-expression and is unrelated.
+- **Multi-speaker [static].** `combineDecisions` averages Audio Decisions across parts by duration regardless of who the "main speaker" is in each part, and `speechSection` presents a profile pooled across all voices.
+
+**F11 Pathway sweep [static + live, read-only].** The DSP passes are fully typed and required (top-level `||` defaults only). The evidence-processing `BATCH_SCHEMA` is typed and required. The ESP schemas lack `required`. Worker stages 1–9 lack `required`. `synthesizeDossier` (legacy) has the same defect, is unreachable from the UI, and is still invocable directly. Affected records: hollow map — Caden; manufactured zero map — Kenneth Espree; candidate ESP internal inconsistencies (pattern-detected, unverified) — Deon-Issa, Dima, BB, Kenneth Espree; no hollow DSPs; absence-only affective result — Caden only.
+
+### Proposed changes
+- **P1 `base44/shared/convergenceContract.ts` (new).** The strongest schema the providers accepted: required everywhere, `additionalProperties: false`, integer and enum constraints, bounds and max counts, and no minimum counts, so the grammar cannot force fabrication. Plus a deterministic validator that returns field paths and reasons for nulls, blanks, whitespace padding, placeholders, missing fields, types, ranges, enumerations, counts, shortfall basis, duplicates or redundancy, and reuse of the same observation.
+- **P2 `base44/shared/sourceRevision.ts` (new).** Canonical-JSON SHA-256 revision identifiers for DSP and ESP. Mirrored in `src/lib/sourceRevision.js` for the staleness indicator.
+- **P3 `processDossierJobs`.**
+  - Every stage schema fully required.
+  - Every stage output validated before the draft write; no manufactured defaults.
+  - Stages 8–9 also receive the validated map, sections 1–6 and an evidence-basis block (additions only; the full DSP + ESP context is kept).
+  - Intended source revisions are verified at every stage and at promotion, with job and draft binding. Revision or binding mismatches are non-retryable.
+  - Promotion validates the complete draft.
+  - A source-integrity block names deterministically detected ESP inconsistencies and states the independence status.
+  - Export-default handler; `waitUntil` for the re-kick.
+- **P4 `enqueueDossierSynthesis`.** Stamp the intended DSP/ESP revisions on the job.
+- **P5 Entity schemas.** `DossierJob` gains `dsp_revision` and `esp_revision`. `Subject.unified_dossier` gains `source_revision`, `job_id`, `contract_version`, `validated_at`, and convergence shortfall bases. `Subject.esoteric_profile` gains `computed_facts`, `dsp_conditioned` and `generator_version`.
+- **P6 Renderers.** `exportDSP`, `ConvergenceMap`, `ConvergenceRadar`, `StalenessIndicator`: no placeholders or fabricated defaults; an invalid map is shown as failed; a legitimate zero is preserved; staleness is revision-based when revisions exist.
+- **P7 `generateEsotericProfile`.**
+  - Deterministic numerology (Life Path, Expression, Soul Urge, Personal Year).
+  - Deterministic Sun, Moon, Ascendant and Midheaven from a geocoded birthplace and its historical UTC offset, computed once and shared by all four calls.
+  - DSP conditioning removed; schemas required; facts stored.
+  - Other bodies and transits stay model-estimated and are labeled approximate.
+- **P8 Evidence and media.**
+  - Separate fields for evidence status (measured / transcript-only / no measurable signal), measurement availability and subject attribution.
+  - The absence confidence is isolated from `confidence`; conflict detection and the DSP context are guarded.
+  - Audio Decisions are grouped by each part's dominant transcript speaker; ambiguous or unlabeled parts are reported unresolved, never averaged.
+  - No pooled voice profile when several voices are present.
+  - Step-labelled media errors (read / decode / request / provider) and the browser engine are recorded.
+- **P9 Legacy `synthesizeDossier`.** Retired (deleted). It is unreachable from the UI and wrote unvalidated output straight to the live dossier.
+
+### Affected dependencies
+`UnifiedDossier` page, `ConvergenceMap`, `ConvergenceRadar`, `StalenessIndicator`, `exportDSP` (merged mode), the safety-net workflow (unchanged; it calls the worker), `EsotericProfile` page (the invoke contract is unchanged), `Processing` (affective instruction, conflict detection), `SubjectReview` (DSP context), and the media digest modules.
+
+### Preservation requirements
+- Keep the durable queue, race-safe claim, attempts cap at claim, stale reclaim, immediate re-kick, five-minute safety net and atomic promotion.
+- Every stage still receives the full DSP + ESP context; only additions.
+- Model selection is unchanged. The DSP, simulation and evidence-processing contracts are not weakened.
+- Phase 7 evidence accounting and Phase 8 channels are preserved.
+- No bulk regeneration or deletion of records. No change to identifying information.
+
+### Validation strategy
+1. Validator tests: Caden's regression payload (40 nulls, alignment 72 must fail), a fully populated map, a valid zero, missing or malformed fields, unsupported counts, insufficient evidence with and without a shortfall basis, placeholders, whitespace padding, duplicates and evidence reuse.
+2. A synthetic subject end-to-end through the real worker. Persisted values read back and compared field by field with the app's Convergence Map and Radar and the exported PDF; the final assessment and methodology checked against the validated map.
+3. Failure injection: an invalid draft cannot be promoted and the live dossier stays unchanged; a same-day source revision mid-run gives a non-retryable failure with no promotion; a stale running job is reclaimed and resumes the same stage.
+4. ESP calculations checked against independent astronomical events (eclipses).
+5. Media digest multi-speaker tests.
+6. Caden: read-only verification only; no billable regeneration until the identity input is confirmed.
+
+---
+
 ## PHASE 8 — Media Intelligence Restoration on the Hume Platform ✅ BUILT 2026-12-24 · ⏳ operator acceptance run pending
 
 **Problem (verified against live data 2026-12-24):**
