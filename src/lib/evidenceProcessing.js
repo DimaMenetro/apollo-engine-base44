@@ -1,5 +1,6 @@
 import { base44 } from '@/api/base44Client';
 import { validateFileUrl } from '@/lib/validateFileUrl';
+import { analyzeMediaSource } from '@/lib/media/analyzeMediaSource';
 
 // ─── APOLLO EVIDENCE PROCESSING ───────────────────────────────────────────────
 // Replaces the March-era hard cap `fileUrls.slice(0, 3)` in Processing.jsx,
@@ -34,7 +35,7 @@ const TEXT_BATCH_CHARS = 60000;  // preprocessed transcript/CSV payload per batc
 
 const DOC_EXTS   = ['csv', 'pdf', 'txt', 'md'];
 const IMAGE_EXTS = ['png', 'jpg', 'jpeg'];
-const MEDIA_EXTS = ['m4a', 'mp3', 'wav', 'mp4', 'mov'];
+const MEDIA_EXTS = ['m4a', 'mp3', 'wav', 'aac', 'mp4', 'mov', 'avi', 'webm']; // everything intake accepts
 
 const fileNameOf = (url) => url.split('/').pop();
 const extOf = (url) => fileNameOf(url).toLowerCase().split('.').pop();
@@ -75,8 +76,9 @@ const BATCH_SCHEMA = {
 
 // ── Stage 1 — per-source preprocessing, per-source resilience ────────────────
 // Media and XLSX are converted to text payloads one file at a time. A single
-// source failing is recorded as `failed` and NEVER aborts the module.
-async function preprocessSources(urls) {
+// source failing is recorded as `failed` and NEVER aborts the module. Media
+// sources may also end `partial`: analyzed, with named channels missing.
+async function preprocessSources(urls, onStage) {
   const dispositions = [];   // one entry per source, input order preserved
   const directDocs = [];
   const directImages = [];
@@ -111,23 +113,13 @@ async function preprocessSources(urls) {
       continue;
     }
 
-    // media — preserves the July per-file resilience fix and Imentiv+AssemblyAI dual processing
+    // media — Phase 8: Hume speech expression + Audio Decisions + facial
+    // expression, AssemblyAI transcript. Per-file resilience preserved: a
+    // failed recording is recorded and never aborts the module.
     try {
-      const acoustic = await base44.functions.invoke('analyzeAudio', { file_url: url });
-      const emotionData = acoustic.data?.predictions ?? acoustic.data;
-      const transcript = acoustic.data?.transcript || null;
-      const mediaType = ['mp4', 'mov'].includes(extOf(url)) ? 'Video' : 'Audio';
-      textPayloads.push({
-        source: name,
-        label: `${mediaType} analysis for ${name}`,
-        body: `Emotion Data: ${JSON.stringify(emotionData)}\n${transcript ? `Verbatim Transcript: ${transcript}` : 'Transcript: unavailable'}`,
-      });
-      dispositions.push({
-        source: name, kind, disposition: 'processed',
-        detail: transcript
-          ? 'emotion analyzed via Imentiv + transcript generated via AssemblyAI'
-          : 'emotion analyzed via Imentiv, transcript unavailable',
-      });
+      const media = await analyzeMediaSource(url, onStage);
+      textPayloads.push(media.payload);
+      dispositions.push({ source: name, kind, disposition: media.disposition, detail: media.detail, measurements: media.measurements });
     } catch (error) {
       dispositions.push({ source: name, kind, disposition: 'failed', detail: `media processing failed: ${error.message}` });
     }
@@ -199,7 +191,8 @@ async function analyzeBatch({ instruction, batch, index, total }) {
 // A genuine evidence-wide synthesis, NOT a concatenation of batch summaries.
 // Contradictions between batches are preserved, never averaged away.
 async function reduceBatches({ instruction, batchResults, dispositions }) {
-  const failed = dispositions.filter(d => d.disposition !== 'processed');
+  const failed = dispositions.filter(d => d.disposition !== 'processed' && d.disposition !== 'partial');
+  const partial = dispositions.filter(d => d.disposition === 'partial');
 
   const prompt = `You are performing the FINAL module-wide synthesis for an Apollo analysis module.
 
@@ -212,6 +205,7 @@ BATCH RESULTS:
 ${batchResults.map((b, i) => `\n--- Batch ${i + 1} (sources: ${b.sources.join(', ')}) ---\n${JSON.stringify(b.result)}`).join('\n')}
 
 ${failed.length > 0 ? `SOURCES NOT SUCCESSFULLY ANALYZED (must be acknowledged as gaps, not ignored):\n${failed.map(f => `- ${f.source}: ${f.disposition} — ${f.detail}`).join('\n')}` : 'All sources were successfully analyzed.'}
+${partial.length > 0 ? `\nSOURCES ANALYZED WITH SOME MEASUREMENT CHANNELS MISSING (weigh accordingly):\n${partial.map(p => `- ${p.source}: ${p.detail}`).join('\n')}` : ''}
 
 Produce ONE canonical module result representing the ENTIRE evidence corpus. Requirements:
 - Synthesize across batches — do NOT concatenate or restate the batch summaries in sequence.
@@ -233,7 +227,7 @@ Produce ONE canonical module result representing the ENTIRE evidence corpus. Req
 // Returns { result, coverage }. Throws only if NOTHING could be analyzed, so the
 // caller can preserve the module's previous valid result.
 export async function analyzeModuleEvidence({ instruction, fileUrls, onStage }) {
-  const { dispositions, directDocs, directImages, textPayloads } = await preprocessSources(fileUrls);
+  const { dispositions, directDocs, directImages, textPayloads } = await preprocessSources(fileUrls, onStage);
 
   const batches = planBatches({ directDocs, directImages, textPayloads });
   const batchResults = [];
@@ -269,13 +263,17 @@ export async function analyzeModuleEvidence({ instruction, fileUrls, onStage }) 
     merged = await reduceBatches({ instruction, batchResults, dispositions });
   }
 
-  const processed   = dispositions.filter(d => d.disposition === 'processed');
+  // `partial` sources informed the analysis, so they count as processed — and
+  // are also counted separately so the gap stays visible.
+  const processed   = dispositions.filter(d => d.disposition === 'processed' || d.disposition === 'partial');
+  const partial     = dispositions.filter(d => d.disposition === 'partial');
   const failed      = dispositions.filter(d => d.disposition === 'failed');
   const unsupported = dispositions.filter(d => d.disposition === 'unsupported' || d.disposition === 'skipped');
 
   const coverage = {
     total_sources: dispositions.length,
     processed_count: processed.length,
+    partial_count: partial.length,
     failed_count: failed.length,
     unsupported_count: unsupported.length,
     batches_run: batches.length,
@@ -301,6 +299,7 @@ export async function analyzeModuleEvidence({ instruction, fileUrls, onStage }) 
 export function coverageLabel(coverage) {
   if (!coverage) return null;
   const parts = [`${coverage.processed_count}/${coverage.total_sources} sources processed`];
+  if (coverage.partial_count > 0) parts.push(`${coverage.partial_count} partial`);
   if (coverage.failed_count > 0) parts.push(`${coverage.failed_count} failed`);
   if (coverage.unsupported_count > 0) parts.push(`${coverage.unsupported_count} unsupported`);
   return parts.join(' · ');

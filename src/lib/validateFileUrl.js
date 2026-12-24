@@ -1,5 +1,5 @@
 // SSRF-safeguard for file URLs before they are handed to server-side fetchers
-// (e.g. Core.InvokeLLM file_urls). Mirrors the server guard in analyzeAudio:
+// (e.g. Core.InvokeLLM file_urls). Mirrors the server guard in analyzeMedia:
 // only https URLs on trusted Base44 / Google storage hosts, never private hosts.
 
 function isPrivateHost(host) {

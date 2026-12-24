@@ -16,7 +16,7 @@ const analysisModules = [
   { key: 'stylometric_fingerprint', title: 'Module 4.1: Text Logic',       description: 'Extract syntax patterns + word choice',              outputLabel: 'Stylometric Fingerprint', icon: FileText,   color: 'amber',   requiredStream: 'stream_a_text'       },
   { key: 'cognitive_architecture',  title: 'Module 4.2: Cognitive Logic',   description: 'Map reasoning chains + defense mechanisms',          outputLabel: 'Cognitive Architecture',  icon: Brain,      color: 'violet',  requiredStream: 'stream_a_text'       },
   { key: 'psychomotor_state',       title: 'Module 4.3: Graphology Logic',  description: 'Analyze stroke/pressure from handwriting',           outputLabel: 'Psychomotor State',       icon: PenTool,    color: 'cyan',    requiredStream: 'stream_e_analog'     },
-  { key: 'affective_state',         title: 'Module 4.4: Bio-Signal Logic',  description: 'Audio pitch/tone + video micro-expressions',         outputLabel: 'Affective State',         icon: Activity,   color: 'rose',    requiredStreams: ['stream_b_audio', 'stream_c_video'] },
+  { key: 'affective_state',         title: 'Module 4.4: Bio-Signal Logic',  description: 'Voice expression + audio decisions + facial expression',         outputLabel: 'Affective State',         icon: Activity,   color: 'rose',    requiredStreams: ['stream_b_audio', 'stream_c_video'] },
   { key: 'behavioral_loop',         title: 'Module 4.5: Agentic Logic',     description: 'Analyze timing of actions + recursive habits',       outputLabel: 'Behavioral Loop',         icon: GitBranch,  color: 'emerald', requiredStream: 'stream_d_behavioral' },
 ];
 
@@ -36,6 +36,7 @@ export default function Processing() {
   const [conflicts, setConflicts] = useState([]);
   const [isProcessing, setIsProcessing] = useState(false);
   const [currentModule, setCurrentModule] = useState(0);
+  const [stageText, setStageText] = useState('');
   const [errorDetails, setErrorDetails] = useState({});
 
   const { data: subjectData, isLoading } = useQuery({
@@ -58,7 +59,15 @@ export default function Processing() {
     stylometric_fingerprint: `Analyze the attached text data for subject "${subjectName}". Extract writing style patterns, word choice tendencies, emotional tone, linguistic fingerprint characteristics, and any notable deviations.`,
     cognitive_architecture:  `Analyze the attached content for subject "${subjectName}" to map cognitive patterns: reasoning chains, defense mechanisms, decision-making patterns, and cognitive biases.`,
     psychomotor_state:       `Analyze the attached handwriting sample for subject "${subjectName}": stroke patterns, pressure indicators, baseline stability, slant, letter formation consistency.`,
-    affective_state:         `Analyze the attached audio/video for subject "${subjectName}": vocal pitch variations, facial micro-expressions, emotional baseline, congruence between verbal and non-verbal cues.`,
+    affective_state:         `Analyze the measured audio/video evidence for subject "${subjectName}": emotional baseline and range, vocal delivery, facial expression, and congruence between what is said and how it is said.
+
+How to read the measurements:
+- Speech expression (Hume): how strongly the VOICE conveys each expression to listeners; "present" = share of 3-second measurements where it registered. Voice attributes: how strongly listeners would hear each vocal quality.
+- Audio Decisions (Hume): estimated share of human listeners answering yes (0.50 means listeners would split, not model uncertainty); scales are probability-weighted means; "main speaker" = whoever talks most in that recording.
+- Facial expression (Hume): chance a rater would name each expression on that face. Face tracks follow a face across frames but do not identify a person.
+- None of these is a readout of felt emotion or proof of honesty. Describe incongruence between words and delivery as a signal to weigh, never as proof of deception.
+Before attributing any signal to ${subjectName}, establish from the transcript content (names, roles, who is addressed, who recorded it) which speaker and face track most likely is the subject, and state how confident that attribution is. Signals from other people describe the interaction, not the subject. Patterns that recur across many measurements and several recordings outweigh single peaks. Name any recording whose channels failed as a coverage gap.
+In indicators, list the subject's most characteristic measured expressions as "name: score" with a 0–1 score taken from the measurements.`,
     behavioral_loop:         `Analyze the attached behavioral data for subject "${subjectName}": action timing patterns, recursive habits, decision velocity, behavioral triggers and responses.`,
   }[moduleKey]);
 
@@ -82,6 +91,7 @@ export default function Processing() {
     for (let i = 0; i < analysisModules.length; i++) {
       const module = analysisModules[i];
       setCurrentModule(i);
+      setStageText('');
 
       const fileUrls = module.requiredStreams
         ? module.requiredStreams.flatMap(s => subject[s] || [])
@@ -102,10 +112,10 @@ export default function Processing() {
         const { result } = await analyzeModuleEvidence({
           instruction: getAnalysisPrompt(module.key, subject.name),
           fileUrls,
-          onStage: (stage) => updateProgress(
-            `${module.title} — ${stage}`,
-            Math.round(((i + 0.5) / analysisModules.length) * 100)
-          ),
+          onStage: (stage) => {
+            setStageText(stage);
+            updateProgress(`${module.title} — ${stage}`, Math.round(((i + 0.5) / analysisModules.length) * 100));
+          },
         });
 
         fresh[module.key] = result;
@@ -223,7 +233,8 @@ export default function Processing() {
         </div>
         {isProcessing && (
           <motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }} style={{ fontSize: 12, color: t.muted, marginTop: 10 }}>
-            Running {analysisModules[currentModule]?.title}...
+            Running {analysisModules[currentModule]?.title}{stageText ? ` — ${stageText}` : '...'}
+            {analysisModules[currentModule]?.key === 'affective_state' && ' · Recordings are decoded in this browser, so keep this page open.'}
           </motion.p>
         )}
       </div>
@@ -283,8 +294,9 @@ export default function Processing() {
               {analysisResults[module.key]?.preprocessing_info && status === 'complete' && (() => {
                 const cov = analysisResults[module.key].evidence_coverage;
                 const incomplete = cov && (cov.failed_count > 0 || cov.unsupported_count > 0);
-                const tint = incomplete ? '244,63,94' : '16,185,129';
-                const color = incomplete ? '#f43f5e' : '#10b981';
+                const partialOnly = cov && !incomplete && cov.partial_count > 0;
+                const tint = incomplete ? '244,63,94' : partialOnly ? '245,158,11' : '16,185,129';
+                const color = incomplete ? '#f43f5e' : partialOnly ? '#f59e0b' : '#10b981';
                 return (
                   <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }}
                     style={{ marginTop: 6, padding: 12, borderRadius: 10, background: `rgba(${tint},0.08)`, border: `1px solid rgba(${tint},0.20)` }}>
