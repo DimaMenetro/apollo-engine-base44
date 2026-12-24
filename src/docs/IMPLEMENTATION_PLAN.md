@@ -5,7 +5,7 @@
 
 ---
 
-## PHASE 8 — Media Intelligence Restoration on the Hume Platform 🔲 IN PROGRESS (planned 2026-12-24)
+## PHASE 8 — Media Intelligence Restoration on the Hume Platform ✅ BUILT 2026-12-24 · ⏳ operator acceptance run pending
 
 **Problem (verified against live data 2026-12-24):**
 - **Video analysis has produced nothing for months.** Every stored video attempt reads `Request failed with status code 500` (Thomas 2/2 MOV, Caden 1/1 MP4). Audio "worked" only partially via Imentiv, and pre-Phase-7 runs saw at most 3 sources (Michael: 3 of 15 media; Thomas: 1 audio + 2 of 7 videos).
@@ -36,7 +36,17 @@ Semantics the analysis must respect: audio expressions = how strongly the voice 
 
 **Retired:** Imentiv (its video path has failed for months; Hume covers voice and face). **Kept:** AssemblyAI (Hume returns no transcript).
 
-**Next:** operator installs a Hume Platform key with Expression Measurement + Audio Decisions permissions → empirical verification (function request-body ceiling, live responses on real subject files) → build → acceptance test on Dima (1 audio + 2 video).
+**Built & verified (2026-12-24, after the operator installed the new Hume Platform key):**
+- **Key verified on all three endpoints** (speech, faces, Audio Decisions → 200).
+- **`analyzeMedia`** (admin-only; replaces `analyzeAudio`, deleted): `measure_speech`, `measure_faces`, `transcribe_start` / `transcribe_status`. Live through the platform: a 9.44 MB / 295 s WAV passed the function body limit → 88 speech measurements + Audio Decisions (31,437 tokens) in 7.8 s; a 24-frame 4.97 MB face batch in 3.2 s, the follow-up batch with `face_state` in 2.5 s; SSRF guard returns 400 on a metadata URL; transcripts return sentence-level segments with speakers.
+- **Browser modules `src/lib/media/`**: `pcm` (decode, resample, pause-aware ≤ 5-min parts, WAV), `frames`, `mediaApi`, `speechDigest`, `decisionsDigest`, `faceDigest`, `timeline`, `mediaDigest`, `analyzeMediaSource`. Verified in Node against live Hume responses: resampler passband 0.0 dB, alias rejection −81.5 dB (10 kHz from 48 kHz) and −92.9 dB (12 kHz from 44.1 kHz); a 12-min signal split inside its pauses (294.95 / 294.9 / 130.15 s); tail merge (296 s → one part); combined Audio Decisions values hand-checked (duration-weighted means, span offsets).
+- **Question set `apollo-affect-v1` validated semantically** on neutral read-aloud speech: read/recited 0.79, one voice 0.94, angry 0.01, fillers 0.008.
+- **Live finding:** face tracks are positional — two different people alternating in frame shared track 0. The digest and the analysis instruction state that tracks are not identities.
+- **Integration:** `evidenceProcessing` media branch → `analyzeMediaSource`; new `partial` disposition (counted as processed + `partial_count`, amber in the UI); the reduction prompt lists partial sources; media formats now cover everything intake accepts (+ aac, avi, webm); the Affective instruction carries measurement semantics, the subject-attribution rule (identify which speaker / face is the subject from transcript content before attributing signals) and `name: score` indicators (feeds the existing emotion radar); Processing shows the live media stage. Compact per-source measurement records (channels, Hume run IDs, question set, combined answers, top expressions, face tracks; ~1.3 KB) are stored in `evidence_coverage.source_dispositions[].measurements`.
+
+**Not testable from the build environment:** in-browser decoding and frame capture of real files (Web Audio / video element). **Acceptance:** publish → run Processing on Dima (1 audio + 2 video) from a computer browser → verify Affective coverage and stored measurement records → rerun media-bearing subjects (Michael 15, Thomas 8, Kenneth, Steven, Caden…) → regenerate DSPs.
+
+**Known limits:** the browser must support the codec (iPhone HEVC `.mov` frame capture can fail in Firefox → faces channel `partial`, reported honestly); whole files are held in memory, so very large videos belong on a computer; `IMENTIV_API_KEY` is now unused and can be removed from Secrets.
 
 ---
 
