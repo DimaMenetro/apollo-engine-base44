@@ -28,14 +28,14 @@ These are not guidelines. They are mechanical procedures to follow every time.
 6. **Never touch `pages.config.js` imports** unless explicitly asked to add/remove a page.
 7. **When adding a NEW page:** Add a `<Route>` in `App.jsx` alongside the existing pagesConfig loop. Wrap it in `<LayoutWrapper>` to match existing pages.
 
-### Defect-Class Discipline
-
-10. **A lesson about a defect class is applied to the whole class.** Before closing an incident, sweep every pathway that shares the pattern (every generation schema, persistence boundary and renderer) and record each one as fixed or cleared. A successful API response is never proof of content: validate before persisting.
-
 ### Communication
 
 8. **Don't narrate learning you can't retain.** State the correct procedure, not a promise to change. This document IS the change mechanism.
 9. **Don't apologize performatively.** Acknowledge the error, state the correct procedure, execute.
+
+### Defect-Class Discipline
+
+10. **A lesson about a defect class is applied to the whole class.** Before closing an incident, sweep every pathway that shares the pattern (every generation schema, persistence boundary and renderer) and record each one as fixed or cleared. A successful API response is never proof of content: validate before persisting.
 
 ---
 
