@@ -55,6 +55,14 @@
       "type": "string",
       "description": "Prevents duplicate active jobs for the same subject (e.g. subject_id + open-job marker)"
     },
+    "dsp_revision": {
+      "type": "string",
+      "description": "Content revision (sha256 of canonical JSON) of the DSP the operator asked to synthesize, stamped at enqueue. Every stage and the promotion verify the subject's current DSP still matches; a mismatch (same-day revisions included) fails the job without promotion."
+    },
+    "esp_revision": {
+      "type": "string",
+      "description": "Content revision (sha256 of canonical JSON, UI preferences excluded) of the Esoteric Profile the operator asked to synthesize, stamped at enqueue and verified like dsp_revision."
+    },
     "started_at": {
       "type": "string",
       "description": "ISO timestamp when a worker claimed and began running this job"

@@ -1,4 +1,5 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.31';
+import { dspRevision, espRevision } from '../../shared/sourceRevision.ts';
 
 /**
  * enqueueDossierSynthesis — Queue entry point for dossier synthesis.
@@ -54,6 +55,21 @@ Deno.serve(async (req) => {
     });
     let job = (openJobs || []).find(j => j.status === 'queued' || j.status === 'running');
 
+    // ── Intended source revisions (Phase 9) ───────────────────────────────
+    // The job records exactly which DSP and ESP content the operator asked to
+    // synthesize; the worker verifies them at every stage and at promotion.
+    const revision = { dsp: await dspRevision(subject.dsp), esp: await espRevision(subject.esoteric_profile) };
+    if (job && (job.dsp_revision !== revision.dsp || job.esp_revision !== revision.esp)) {
+      // A job still queued at stage 1 has produced nothing yet: re-target it.
+      if (job.status === 'queued' && job.stage === 'identity') {
+        job = await base44.asServiceRole.entities.DossierJob.update(job.id, { dsp_revision: revision.dsp, esp_revision: revision.esp });
+      } else {
+        return Response.json({
+          error: 'A synthesis built from an earlier DSP or Esoteric Profile revision is still in progress. It stops at its next stage without changing the saved dossier. Request synthesis again once it has stopped.',
+        }, { status: 409 });
+      }
+    }
+
     if (!job) {
       job = await base44.asServiceRole.entities.DossierJob.create({
         subject_id,
@@ -63,6 +79,8 @@ Deno.serve(async (req) => {
         attempts: 0,
         max_attempts: 5,
         idempotency_key: `${subject_id}:synthesize_dossier`,
+        dsp_revision: revision.dsp,
+        esp_revision: revision.esp,
         // Ownership anchor — worker trusts this instead of re-checking RLS.
         created_by_id: subject.created_by_id,
       });

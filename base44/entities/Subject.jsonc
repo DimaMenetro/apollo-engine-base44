@@ -369,6 +369,134 @@
         "date_executed": {
           "type": "string"
         },
+        "generator_version": {
+          "type": "string",
+          "description": "Version of the generator that produced this profile. Absent on profiles produced before Phase 9."
+        },
+        "dsp_conditioned": {
+          "type": "boolean",
+          "description": "False = generated from birth data only, so DSP/ESP agreement can count as independent corroboration. Profiles produced before Phase 9 placed up to 600 characters of the DSP executive summary into every prompt and carry no value here."
+        },
+        "computed_facts": {
+          "type": "object",
+          "description": "Deterministically computed natal and numerological facts, calculated once per execution and shared by every generation call. Authoritative wherever ESP text disagrees.",
+          "properties": {
+            "method": {
+              "type": "string"
+            },
+            "birth": {
+              "type": "object",
+              "properties": {
+                "place_resolved": {
+                  "type": "string"
+                },
+                "latitude": {
+                  "type": "number"
+                },
+                "longitude": {
+                  "type": "number"
+                },
+                "timezone": {
+                  "type": "string"
+                },
+                "utc_offset": {
+                  "type": "string"
+                },
+                "local_datetime": {
+                  "type": "string"
+                },
+                "utc_datetime": {
+                  "type": "string"
+                }
+              }
+            },
+            "sun": {
+              "type": "object",
+              "properties": {
+                "longitude": {
+                  "type": "number"
+                },
+                "sign": {
+                  "type": "string"
+                },
+                "formatted": {
+                  "type": "string"
+                }
+              }
+            },
+            "moon": {
+              "type": "object",
+              "properties": {
+                "longitude": {
+                  "type": "number"
+                },
+                "sign": {
+                  "type": "string"
+                },
+                "formatted": {
+                  "type": "string"
+                }
+              }
+            },
+            "ascendant": {
+              "type": "object",
+              "properties": {
+                "longitude": {
+                  "type": "number"
+                },
+                "sign": {
+                  "type": "string"
+                },
+                "formatted": {
+                  "type": "string"
+                }
+              }
+            },
+            "midheaven": {
+              "type": "object",
+              "properties": {
+                "longitude": {
+                  "type": "number"
+                },
+                "sign": {
+                  "type": "string"
+                },
+                "formatted": {
+                  "type": "string"
+                }
+              }
+            },
+            "numerology": {
+              "type": "object",
+              "properties": {
+                "life_path": {
+                  "type": "number"
+                },
+                "expression": {
+                  "type": "number"
+                },
+                "soul_urge": {
+                  "type": "number"
+                },
+                "personal_year": {
+                  "type": "number"
+                },
+                "personal_year_for": {
+                  "type": "number"
+                },
+                "worksheet": {
+                  "type": "string"
+                }
+              }
+            },
+            "unavailable": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
         "inquiry_frame": {
           "type": "string",
           "description": "Esoteric Inquiry Frame"
@@ -433,11 +561,35 @@
         },
         "dsp_source_date": {
           "type": "string",
-          "description": "DSP date_of_synthesis at time of merge \u2014 for staleness detection"
+          "description": "DSP date_of_synthesis at time of merge \u2014 kept for display; staleness uses source_revision when present"
         },
         "esoteric_source_date": {
           "type": "string",
-          "description": "Esoteric date_executed at time of merge \u2014 for staleness detection"
+          "description": "Esoteric date_executed at time of merge \u2014 kept for display; staleness uses source_revision when present"
+        },
+        "source_revision": {
+          "type": "object",
+          "description": "Content revisions of the DSP and Esoteric Profile this dossier was built from (detects same-day regenerations)",
+          "properties": {
+            "dsp": {
+              "type": "string"
+            },
+            "esp": {
+              "type": "string"
+            }
+          }
+        },
+        "job_id": {
+          "type": "string",
+          "description": "DossierJob that produced this dossier"
+        },
+        "contract_version": {
+          "type": "string",
+          "description": "Dossier contract version the dossier was validated against before promotion"
+        },
+        "validated_at": {
+          "type": "string",
+          "description": "ISO timestamp of the complete-dossier validation immediately before promotion"
         },
         "unified_identity_portrait": {
           "type": "string",
@@ -518,6 +670,14 @@
             "overall_alignment_score": {
               "type": "number",
               "description": "0-100 representing how aligned the two lenses are"
+            },
+            "convergence_shortfall": {
+              "type": "string",
+              "description": "Explicit evidentiary basis when fewer than 4 convergence points are supported; empty otherwise"
+            },
+            "divergence_shortfall": {
+              "type": "string",
+              "description": "Explicit evidentiary basis when fewer than 2 divergence points are supported; empty otherwise"
             }
           }
         },

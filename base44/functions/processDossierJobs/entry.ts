@@ -282,13 +282,13 @@ async function runStage(svc, job, subject, stage) {
   await verifySources(svc, job, subject, stage);
   switch (stage) {
     case 'identity':               return runIdentity(svc, job, subject);
-    case 'psychodynamic':          return runPsychodynamic(svc, subject);
-    case 'personality':            return runPersonality(svc, subject);
-    case 'behavioral':             return runBehavioral(svc, subject);
-    case 'predictive':             return runPredictive(svc, subject);
-    case 'drivers':                return runDrivers(svc, subject);
-    case 'convergence_map':        return runConvergenceMap(svc, subject);
-    case 'final_assessment':       return runFinalAssessment(svc, subject);
+    case 'psychodynamic':          return runPsychodynamic(svc, job, subject);
+    case 'personality':            return runPersonality(svc, job, subject);
+    case 'behavioral':             return runBehavioral(svc, job, subject);
+    case 'predictive':             return runPredictive(svc, job, subject);
+    case 'drivers':                return runDrivers(svc, job, subject);
+    case 'convergence_map':        return runConvergenceMap(svc, job, subject);
+    case 'final_assessment':       return runFinalAssessment(svc, job, subject);
     case 'confidence_methodology': return runConfidenceMethodology(svc, job, subject);
     default: throw new StageError(`Unknown stage: ${stage}`, false);
   }
@@ -339,8 +339,13 @@ const unwrapLLM = (r) => r?.response ?? r;
 // unified_dossier. The live dossier is replaced only by the final stage's
 // atomic promotion — a failed or partial run can never corrupt or mix into a
 // previously complete dossier. reset=true (first stage) starts a clean draft.
-async function mergeDossier(svc, subjectId, fields, reset = false) {
+// Write-side binding (Phase 9): a stage writes only into its own job's draft, so
+// a superseded run can never mix its output into a newer run's draft.
+async function mergeDossier(svc, job, subjectId, fields, reset = false) {
   const current = reset ? {} : ((await svc.entities.Subject.filter({ id: subjectId }))?.[0]?.unified_dossier_draft || {});
+  if (!reset && current.job_id !== job.id) {
+    throw new StageError(`the staged draft now belongs to ${current.job_id ? `job ${current.job_id}` : 'no job'}; this stage's output was discarded`, false);
+  }
   await svc.entities.Subject.update(subjectId, {
     unified_dossier_draft: { ...current, ...fields },
     dossier_error: '',
@@ -358,15 +363,15 @@ ${sectionInstruction}`;
 }
 
 // Generate → validate → write. Nothing reaches the draft unless it passes.
-async function runNarrativeStage(svc, subject, stage, field, instruction, extra = {}) {
+async function runNarrativeStage(svc, job, subject, stage, field, instruction, extra = {}) {
   const out = unwrapLLM(await llmSynth(svc, subject, narrativePrompt(subject, instruction), narrativeProperty(field)));
   assertValid(stage, validateNarrative(field, out?.[field]));
-  await mergeDossier(svc, subject.id, { ...extra, [field]: out[field] }, stage === 'identity');
+  await mergeDossier(svc, job, subject.id, { ...extra, [field]: out[field] }, stage === 'identity');
 }
 
 // ── STAGE 1 — identity: unified identity portrait (binds the draft) ─────────
 async function runIdentity(svc, job, subject) {
-  await runNarrativeStage(svc, subject, 'identity', 'unified_identity_portrait',
+  await runNarrativeStage(svc, job, subject, 'identity', 'unified_identity_portrait',
     `UNIFIED IDENTITY PORTRAIT (4-5 paragraphs): Merge the DSP executive summary with the esoteric inquiry frame and unified emotional synthesis. Who IS this person when seen through both lenses simultaneously?`,
     {
       job_id: job.id,
@@ -379,37 +384,37 @@ async function runIdentity(svc, job, subject) {
 }
 
 // ── STAGE 2 — psychodynamic: psychodynamic architecture ─────────────────────
-async function runPsychodynamic(svc, subject) {
-  await runNarrativeStage(svc, subject, 'psychodynamic', 'psychodynamic_architecture',
+async function runPsychodynamic(svc, job, subject) {
+  await runNarrativeStage(svc, job, subject, 'psychodynamic', 'psychodynamic_architecture',
     `PSYCHODYNAMIC ARCHITECTURE (3-4 paragraphs): Merge DSP cognitive architecture (thinking style, epistemic requirements, defense mechanisms) with the astrological interpretation. How do the subject's cognitive patterns align with or diverge from their planetary activations?`);
 }
 
 // ── STAGE 3 — personality: personality & archetypal resonance ───────────────
-async function runPersonality(svc, subject) {
-  await runNarrativeStage(svc, subject, 'personality', 'personality_archetypal_resonance',
+async function runPersonality(svc, job, subject) {
+  await runNarrativeStage(svc, job, subject, 'personality', 'personality_archetypal_resonance',
     `PERSONALITY & ARCHETYPAL RESONANCE (3-4 paragraphs): Merge the Big Five personality matrix with the numerological interpretation. Reference specific scores alongside cycle positions. Where does the empirical personality confirm or challenge the archetypal structure?`);
 }
 
 // ── STAGE 4 — behavioral: behavioral topology ───────────────────────────────
-async function runBehavioral(svc, subject) {
-  await runNarrativeStage(svc, subject, 'behavioral', 'behavioral_topology',
+async function runBehavioral(svc, job, subject) {
+  await runNarrativeStage(svc, job, subject, 'behavioral', 'behavioral_topology',
     `BEHAVIORAL TOPOLOGY (3-4 paragraphs): Merge behavioral patterns with the threshold assessment. Is the subject's observed behavioral loop congruent with their esoteric phase? What does the combination reveal?`);
 }
 
 // ── STAGE 5 — predictive: predictive convergence model ──────────────────────
-async function runPredictive(svc, subject) {
-  await runNarrativeStage(svc, subject, 'predictive', 'predictive_convergence_model',
+async function runPredictive(svc, job, subject) {
+  await runNarrativeStage(svc, job, subject, 'predictive', 'predictive_convergence_model',
     `PREDICTIVE CONVERGENCE MODEL (3-4 paragraphs): Merge the SUBJECT SIMULATIONS with the esoteric strategic translation. CRITICAL: these simulations are the subject's cognitive architecture run forward, not restated history. Preserve that fidelity — carry through the multi-step behavioral TRAJECTORIES (the sequences, not just their headline outcomes), the architecture mechanisms that generate them, the branch conditions that would divert the subject onto an alternative path, and the accelerants/interrupters that would speed up or break each sequence. Do NOT collapse a simulation into "trigger → outcome → probability"; the sequence is the product and probability is only supporting information. Preserve the distinction between pattern_recurrence and forward_inference, and note where the model is least certain. Then: where do the architecture-derived trajectories and the esoteric guidance point in the same direction, and where do they diverge?`);
 }
 
 // ── STAGE 6 — drivers: core drivers & shadow material ───────────────────────
-async function runDrivers(svc, subject) {
-  await runNarrativeStage(svc, subject, 'drivers', 'core_drivers_shadow',
+async function runDrivers(svc, job, subject) {
+  await runNarrativeStage(svc, job, subject, 'drivers', 'core_drivers_shadow',
     `CORE DRIVERS & SHADOW MATERIAL (2-3 paragraphs): Merge motivations/fears with the limitation statement. What drives this person at the deepest level when both lenses are applied?`);
 }
 
 // ── STAGE 7 — convergence_map: fully typed, validated before persistence ────
-async function runConvergenceMap(svc, subject) {
+async function runConvergenceMap(svc, job, subject) {
   const { systemContext, dspSummary, espSummary } = context.buildSynthesisContext(subject);
 
   const prompt = `${systemContext}${context.dataBlock(dspSummary, espSummary)}
@@ -427,13 +432,13 @@ Rules: never fabricate agreement or disagreement to reach a count. Each entry mu
   const out = unwrapLLM(await llmSynth(svc, subject, prompt, { convergence_map: CONVERGENCE_MAP_SCHEMA }));
   assertValid('convergence_map', validateConvergenceMap(out?.convergence_map).errors);
 
-  await mergeDossier(svc, subject.id, {
+  await mergeDossier(svc, job, subject.id, {
     convergence_map: finalizeConvergenceMap(out.convergence_map),
   });
 }
 
 // ── STAGE 8 — final_assessment: consumes sections 1–6 + the validated map ───
-async function runFinalAssessment(svc, subject) {
+async function runFinalAssessment(svc, job, subject) {
   const draft = subject.unified_dossier_draft || {};
   assertDependencies('final_assessment', draft);
   const { systemContext, dspSummary, espSummary } = context.buildSynthesisContext(subject);
@@ -448,7 +453,7 @@ It must be consistent with the completed sections and the validated convergence 
   const out = unwrapLLM(await llmSynth(svc, subject, prompt, narrativeProperty('final_unified_assessment')));
   assertValid('final_assessment', validateNarrative('final_unified_assessment', out?.final_unified_assessment));
 
-  await mergeDossier(svc, subject.id, {
+  await mergeDossier(svc, job, subject.id, {
     final_unified_assessment: out.final_unified_assessment,
   });
 }
