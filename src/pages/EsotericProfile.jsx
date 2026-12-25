@@ -71,7 +71,7 @@ export default function EsotericProfile() {
         queryClient.invalidateQueries(['subject', subjectId]);
       }
     } catch (e) {
-      setError(e.message || 'Execution failed');
+      setError(e.response?.data?.error || e.message || 'Execution failed');
     } finally {
       setIsExecuting(false);
     }

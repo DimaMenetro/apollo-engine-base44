@@ -1,5 +1,6 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.23';
 import { jsPDF } from 'npm:jspdf@4.0.0';
+import { displayBlockingErrors, describeErrors } from '../../shared/convergenceContract.ts';
 
 // ── COLOR THEMES ─────────────────────────────────────────────────────────────
 const THEMES = {
@@ -201,7 +202,7 @@ Deno.serve(async (req) => {
     margin.y += 8;
 
     // Confidence arc
-    if (useSynthesis && ud.synthesis_confidence) {
+    if (useSynthesis && Number.isFinite(ud.synthesis_confidence)) {
       // Synthesis confidence
       drawConfidenceArc(doc, theme, pageW / 2, margin.y + 18, 16, Math.round(ud.synthesis_confidence));
       margin.y += 42;
@@ -268,8 +269,15 @@ Deno.serve(async (req) => {
       margin.y = 20;
 
       // ── Convergence/Divergence Summary ────────────────────────────────────
+      // Phase 9: printed only when the map passes the shared contract checks;
+      // otherwise the failure is printed — never placeholders or a bare score.
       const cMap = ud.convergence_map;
-      if (cMap && typeof cMap.overall_alignment_score === 'number') {
+      const blocking = displayBlockingErrors(cMap);
+      if (blocking.length) {
+        sectionHeader(doc, theme, margin, '◎', 'CONVERGENCE ANALYSIS — FAILED VALIDATION', theme.rose);
+        wrappedText(doc, theme, margin, `The stored convergence map failed validation (${blocking.length} problem${blocking.length > 1 ? 's' : ''}; ${describeErrors(blocking, 3)}). Its alignment score is not reported because no valid entries support it. Re-synthesize the dossier to regenerate the map under the contract.`, { fontSize: 8, color: theme.rose });
+        margin.y += 4;
+      } else {
         sectionHeader(doc, theme, margin, '◎', 'CONVERGENCE ANALYSIS', theme.green);
 
         // Alignment score bar
@@ -285,6 +293,17 @@ Deno.serve(async (req) => {
         drawBar(doc, theme, margin.left, margin.y, contentW, alignScore, alignColor);
         margin.y += 8;
 
+        // Shortfall bases and pre-contract count notes — same wording as the app.
+        const cpCount = cMap.convergence_points.length;
+        const dpCount = cMap.divergence_points.length;
+        const notes = [
+          cMap.convergence_shortfall && `Fewer convergence points than the 4–6 target. Basis: ${cMap.convergence_shortfall}`,
+          cMap.divergence_shortfall && `Fewer divergence points than the 2–4 target. Basis: ${cMap.divergence_shortfall}`,
+          !cMap.convergence_shortfall && cpCount > 0 && cpCount < 4 && `Note: ${cpCount} convergence point${cpCount > 1 ? 's' : ''} (target 4–6); this dossier predates recorded shortfall bases.`,
+          !cMap.divergence_shortfall && dpCount > 0 && dpCount < 2 && `Note: ${dpCount} divergence point (target 2–4); this dossier predates recorded shortfall bases.`,
+        ].filter(Boolean);
+        for (const note of notes) wrappedText(doc, theme, margin, note, { fontSize: 7, color: theme.muted });
+
         // Convergence points
         if (cMap.convergence_points?.length > 0) {
           ensureSpace(doc, 10, theme, margin);
@@ -297,7 +316,7 @@ Deno.serve(async (req) => {
             ensureSpace(doc, 20, theme, margin);
             doc.setFontSize(8);
             doc.setTextColor(...rgb(theme.accent));
-            doc.text(cp.domain || 'Domain', margin.left, margin.y);
+            doc.text(cp.domain, margin.left, margin.y);
             if (typeof cp.confidence === 'number') {
               doc.setTextColor(...rgb(theme.muted));
               doc.text(`${cp.confidence}%`, margin.left + contentW, margin.y, { align: 'right' });
@@ -337,7 +356,7 @@ Deno.serve(async (req) => {
             ensureSpace(doc, 20, theme, margin);
             doc.setFontSize(8);
             doc.setTextColor(...rgb(theme.accent));
-            doc.text(dp.domain || 'Domain', margin.left, margin.y);
+            doc.text(dp.domain, margin.left, margin.y);
             if (dp.tension_value) {
               const tensionColor = dp.tension_value === 'high' ? theme.rose : dp.tension_value === 'medium' ? theme.accent : theme.muted;
               doc.setTextColor(...rgb(tensionColor));

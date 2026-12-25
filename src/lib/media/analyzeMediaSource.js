@@ -16,17 +16,38 @@ const FACE_BATCH = 24; // ≈ 5 MB per request — verified 2026-12-24, ~3 s rou
 
 const firstOf = (items, key) => items.find((x) => x[key])?.[key];
 
+// Phase 9: every media error names the step that failed (download, read,
+// decode, request, provider, server) and the browser engine is recorded, so a
+// failure such as "The I/O read operation failed." can be placed exactly.
+export function browserEngine() {
+  const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent;
+  if (/iPhone|iPad|iPod/.test(ua)) return 'WebKit (iOS)';
+  if (/Firefox\//.test(ua)) return 'Gecko (Firefox)';
+  if (/Edg\//.test(ua)) return 'Blink (Edge)';
+  if (/Chrome\//.test(ua)) return 'Blink (Chrome)';
+  if (/Safari\//.test(ua)) return 'WebKit (Safari)';
+  return 'unknown engine';
+}
+
 async function download(url) {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`download failed (HTTP ${res.status})`);
-  const blob = await res.blob();
-  if (blob.size === 0) throw new Error('file is empty (0 bytes), re-upload it');
-  return blob;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    if (blob.size === 0) throw new Error('file is empty (0 bytes), re-upload it');
+    return blob;
+  } catch (error) {
+    throw new Error(`download: ${error.message}`);
+  }
 }
 
 async function measureVoice(blob, stage) {
+  stage('reading audio');
+  let bytes;
+  try { bytes = await blob.arrayBuffer(); } catch (error) { throw new Error(`read: ${error.message}`); }
   stage('decoding audio');
-  const pcm = await decodeToMono16k(await blob.arrayBuffer());
+  let pcm;
+  try { pcm = await decodeToMono16k(bytes); } catch (error) { throw new Error(`decode: ${error.message}`); }
   const rms = frameRms(pcm);
   const plan = planParts(pcm.length, rms);
   const parts = [];
@@ -36,8 +57,11 @@ async function measureVoice(blob, stage) {
     const part = { offset_ms: Math.round(start / 16), duration_ms: Math.round((end - start) / 16) };
     try {
       Object.assign(part, await measureSpeech(encodeWav(pcm.subarray(start, end)), i, audibleMs(rms, start, end)));
+      // Channel failures returned inside a successful relay response come from Hume.
+      if (part.expression_error) part.expression_error = `provider: ${part.expression_error}`;
+      if (part.decisions_error) part.decisions_error = `provider: ${part.decisions_error}`;
     } catch (error) {
-      part.error = error.message; // one failed part never discards the others
+      part.error = error.message; // step-labelled by mediaApi; one failed part never discards the others
     }
     parts.push(part);
   }
@@ -112,7 +136,7 @@ export async function analyzeMediaSource(url, onStage) {
 
   let faces = null;
   let facesError = downloadError;
-  if (isVideo && blob) { try { faces = await measureFacesOf(blob, stage); } catch (error) { facesError = error.message; } }
+  if (isVideo && blob) { try { faces = await measureFacesOf(blob, stage); } catch (error) { facesError = `decode: ${error.message}`; } }
 
   stage('transcript');
   const transcript = await transcriptJob;
@@ -123,7 +147,8 @@ export async function analyzeMediaSource(url, onStage) {
     decisions: decisionsChannel(voice.parts, voiceError),
     ...(isVideo ? { faces: facesChannel(faces, facesError) } : {}),
   };
-  const detail = channelLine(channels);
+  const engine = browserEngine();
+  const detail = `${channelLine(channels)} · browser ${engine}`;
   const hasEvidence = channels.transcript.status === 'ok' ||
     ['speech', 'decisions', 'faces'].some((k) => ['ok', 'partial'].includes(channels[k]?.status));
   if (!hasEvidence) throw new Error(detail);
@@ -136,6 +161,7 @@ export async function analyzeMediaSource(url, onStage) {
     faceBatches: faces?.batches || [],
     sampling: faces?.sampling,
     channels,
+    engine,
   });
 
   return {

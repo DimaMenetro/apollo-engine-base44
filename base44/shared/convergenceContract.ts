@@ -102,15 +102,21 @@ function checkText(errors, path, value, minChars, minWords) {
   if (isPlaceholder(value)) return errors.push({ path, reason: `placeholder value "${c.slice(0, 40)}"` });
   const words = wordCount(value);
   if (c.length < minChars || words < minWords) {
-    errors.push({ path, reason: `not substantive (${c.length} chars, ${words} words; at least ${minChars} chars and ${minWords} words required)` });
+    errors.push({ path, reason: `not substantive (${c.length} chars, ${words} words; at least ${minChars} chars and ${minWords} words required)`, kind: 'substance' });
   }
 }
+
+// Error kinds: none = structural (missing, null, type, blank, whitespace,
+// placeholder, range, enumeration). 'substance' | 'format' | 'count' |
+// 'redundancy' are generation-time requirements: the worker rejects them, but
+// display contexts still show older populated maps (with notes) instead of
+// hiding real content.
 
 function checkInteger(errors, path, value, min, max) {
   if (value === undefined) return errors.push({ path, reason: 'missing' });
   if (value === null) return errors.push({ path, reason: 'null' });
   if (typeof value !== 'number' || !Number.isFinite(value)) return errors.push({ path, reason: `invalid type (${typeof value}); integer required` });
-  if (!Number.isInteger(value)) return errors.push({ path, reason: `not an integer (${value})` });
+  if (!Number.isInteger(value)) return errors.push({ path, reason: `not an integer (${value})`, kind: 'format' });
   if (value < min || value > max) errors.push({ path, reason: `out of range (${value}); ${min}–${max} required` });
 }
 
@@ -131,17 +137,17 @@ function checkRedundancy(errors, path, entries, textFields, reuseFields) {
     for (let y = x + 1; y < usable.length; y++) {
       const a = usable[x], b = usable[y];
       if (normalize(a.e.domain) && normalize(a.e.domain) === normalize(b.e.domain)) {
-        errors.push({ path: `${path}[${b.i}].domain`, reason: `duplicates the domain of ${path}[${a.i}]` });
+        errors.push({ path: `${path}[${b.i}].domain`, reason: `duplicates the domain of ${path}[${a.i}]`, kind: 'redundancy' });
         continue;
       }
       const whole = jaccard(tokens([a.e.domain, ...textFields.map((f) => a.e[f])].join(' ')), tokens([b.e.domain, ...textFields.map((f) => b.e[f])].join(' ')));
       if (whole >= 0.8) {
-        errors.push({ path: `${path}[${b.i}]`, reason: `substantively redundant with ${path}[${a.i}] (token overlap ${whole.toFixed(2)})` });
+        errors.push({ path: `${path}[${b.i}]`, reason: `substantively redundant with ${path}[${a.i}] (token overlap ${whole.toFixed(2)})`, kind: 'redundancy' });
         continue;
       }
       for (const f of reuseFields) {
         const o = jaccard(tokens(a.e[f]), tokens(b.e[f]));
-        if (o >= 0.85) errors.push({ path: `${path}[${b.i}].${f}`, reason: `reuses the observation cited in ${path}[${a.i}].${f} (overlap ${o.toFixed(2)}); one observation cannot corroborate twice` });
+        if (o >= 0.85) errors.push({ path: `${path}[${b.i}].${f}`, reason: `reuses the observation cited in ${path}[${a.i}].${f} (overlap ${o.toFixed(2)}); one observation cannot corroborate twice`, kind: 'redundancy' });
       }
     }
   }
@@ -151,12 +157,13 @@ function checkCount(errors, shortfalls, path, list, target, shortfallKey, shortf
   if (list === undefined) return errors.push({ path, reason: 'missing' });
   if (list === null) return errors.push({ path, reason: 'null' });
   if (!Array.isArray(list)) return errors.push({ path, reason: `invalid type (${typeof list}); array required` });
-  if (list.length > target.max) errors.push({ path, reason: `unsupported count ${list.length}; at most ${target.max}` });
+  if (list.length > target.max) errors.push({ path, reason: `unsupported count ${list.length}; at most ${target.max}`, kind: 'count' });
   if (list.length < target.min) {
     const before = errors.length;
     checkText(errors, `convergence_map.${shortfallKey}`, shortfallValue, 60, 10);
     if (errors.length > before) {
       errors[errors.length - 1].reason += ` — required because only ${list.length} of ${target.min}–${target.max} entries were provided`;
+      errors[errors.length - 1].kind = 'count';
     } else {
       shortfalls.push({ path, provided: list.length, target: `${target.min}–${target.max}`, basis: collapse(shortfallValue) });
     }
@@ -216,6 +223,20 @@ export function finalizeConvergenceMap(map) {
     convergence_shortfall: map.convergence_points.length < CONVERGENCE_TARGET.min ? collapse(map.convergence_shortfall) : '',
     divergence_shortfall: map.divergence_points.length < DIVERGENCE_TARGET.min ? collapse(map.divergence_shortfall) : '',
   };
+}
+
+// Display contexts (PDF export; mirrored in src/lib/convergenceMapStatus.js)
+// refuse a map whose entries are hollow, placeholder or invalid, or that matches
+// the manufactured empty fallback ({[], [], 0} with no recorded basis).
+export function displayBlockingErrors(map, result = validateConvergenceMap(map)) {
+  const blocking = result.errors.filter((e) => !e.kind);
+  const cp = map?.convergence_points;
+  const dp = map?.divergence_points;
+  const hasBasis = [map?.convergence_shortfall, map?.divergence_shortfall].some((s) => typeof s === 'string' && s.trim());
+  if (Array.isArray(cp) && Array.isArray(dp) && !cp.length && !dp.length && !hasBasis) {
+    blocking.push({ path: 'convergence_map', reason: 'no convergence or divergence entries and no recorded shortfall basis' });
+  }
+  return blocking;
 }
 
 // Generic substance checks reused by the dossier narrative stages.

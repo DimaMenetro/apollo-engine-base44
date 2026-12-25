@@ -14,6 +14,7 @@ import { motion } from 'framer-motion';
 import { formatDocumentId } from '../components/utils/formatDocumentId';
 import { useAccessory } from '../components/ui/AccessoryContext';
 import { generateDSP } from '../lib/dspGeneration';
+import { dspContextView } from '@/lib/media/evidenceStatus';
 
 export default function SubjectReview() {
   const navigate = useNavigate();
@@ -57,11 +58,9 @@ export default function SubjectReview() {
     // Mark generating status
     await base44.entities.Subject.update(subjectId, { dsp_status: 'generating' });
     try {
-      // Filter out null/empty analysis modules to reduce noise and token waste
-      const filteredResults = Object.fromEntries(
-        Object.entries(subject.analysis_results).filter(([, v]) => v != null)
-      );
-      const analysisContext = JSON.stringify(filteredResults);
+      // Null modules are dropped. Media results carry their evidence status, and an
+      // absence-of-evidence certainty is never presented as confidence (Phase 9).
+      const analysisContext = JSON.stringify(dspContextView(subject.analysis_results));
 
       // ONE logical DSP operation, executed as TWO structured-output calls —
       // the combined fully-typed DSP + Phase-6 simulation grammar exceeds the

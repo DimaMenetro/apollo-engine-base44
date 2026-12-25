@@ -2,6 +2,9 @@ import React, { useState } from 'react';
 import { useTheme } from '../theme/ThemeProvider';
 import { light, dark, glassCard } from '../ui/LiquidGlass';
 import { Link2, Unlink, ChevronDown, ChevronUp } from 'lucide-react';
+import { convergenceMapStatus } from '@/lib/convergenceMapStatus';
+import ConvergenceMapFailure from './ConvergenceMapFailure';
+import ConvergenceShortfallNote from './ConvergenceShortfallNote';
 
 /**
  * ConvergenceMap — renders the convergence/divergence analysis between
@@ -14,12 +17,19 @@ export default function ConvergenceMap({ convergenceMap }) {
   const [showDivergence, setShowDivergence] = useState(true);
   const [showConvergence, setShowConvergence] = useState(true);
 
-  if (!convergenceMap) return null;
+  // Phase 9: a map that fails its contract is shown as failed — never as empty
+  // cards beside an unsupported score — and no score is manufactured.
+  const status = convergenceMapStatus(convergenceMap);
+  if (status.state !== 'valid') {
+    return <ConvergenceMapFailure status={status} storedScore={convergenceMap?.overall_alignment_score} />;
+  }
 
   const {
-    convergence_points = [],
-    divergence_points = [],
-    overall_alignment_score = 0,
+    convergence_points,
+    divergence_points,
+    overall_alignment_score,
+    convergence_shortfall,
+    divergence_shortfall,
   } = convergenceMap;
 
   const scoreColor = overall_alignment_score >= 75
@@ -82,6 +92,12 @@ export default function ConvergenceMap({ convergenceMap }) {
           </p>
         </div>
       </div>
+
+      {status.notes.map((note) => (
+        <ConvergenceShortfallNote key={note} text={`Note: ${note}.`} color="#f59e0b" t={t} />
+      ))}
+      <ConvergenceShortfallNote text={convergence_shortfall && `Fewer convergence points than the 4–6 target. Basis: ${convergence_shortfall}`} color="#10b981" t={t} />
+      <ConvergenceShortfallNote text={divergence_shortfall && `Fewer divergence points than the 2–4 target. Basis: ${divergence_shortfall}`} color="#f59e0b" t={t} />
 
       {/* Convergence Points */}
       {convergence_points.length > 0 && (

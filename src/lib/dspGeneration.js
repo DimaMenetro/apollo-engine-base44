@@ -217,7 +217,7 @@ export async function generateDSP({ subject, analysisContext, onProgress }) {
     document_id: `DSP-${subject.id?.slice(-6) || '000'}-CP-003-APL`,
     protocol_version: 'CP-003-O-D-APL v2.1',
     date_of_synthesis: new Date().toISOString().split('T')[0],
-    confidence_score: model.confidence_score || 75,
+    confidence_score: model.confidence_score, // required integer; a legitimate 0 is kept (no manufactured 75)
     confidence_justification: model.confidence_justification || '',
     executive_summary: model.executive_summary || '',
     classification: model.classification || '',

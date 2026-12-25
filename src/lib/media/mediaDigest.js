@@ -25,10 +25,10 @@ function timelineSegments(transcript, utterances, durationMs, hasFaces) {
   return Array.from({ length: Math.ceil(durationMs / width) }, (_, i) => ({ start: i * width, end: Math.min(durationMs, (i + 1) * width), label: '(no speech)' }));
 }
 
-export function buildMediaDigest({ name, isVideo, durationMs, transcript, speechParts, faceBatches, sampling, channels }) {
+export function buildMediaDigest({ name, isVideo, durationMs, transcript, speechParts, faceBatches, sampling, channels, engine }) {
   const { measurements, utterances } = flattenSpeech(speechParts);
   const speech = speechSection(speechParts, transcript?.segments || [], durationMs);
-  const decisions = combineDecisions(speechParts);
+  const decisions = combineDecisions(speechParts, transcript?.segments || []);
   const faces = faceBatches.length ? faceSection(faceBatches, sampling) : null;
   const timeline = timelineSection({ segments: timelineSegments(transcript, utterances, durationMs, !!faces), measurements, faceAt: faces?.faceAt });
 
@@ -49,6 +49,7 @@ export function buildMediaDigest({ name, isVideo, durationMs, transcript, speech
     question_set: decisions?.question_set || null,
     hume_run_ids: [...speechParts.flatMap((p) => [p.expression?.run_id, p.decisions?.run_id]), ...faceBatches.map((b) => b.run_id)].filter(Boolean),
     speakers: transcript?.speakers ?? null,
+    browser_engine: engine || null,
     speech_ms: speech.speechMs,
     voice_top: speech.top,
     decisions: compactDecisions(decisions),

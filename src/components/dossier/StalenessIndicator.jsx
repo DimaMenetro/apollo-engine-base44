@@ -2,23 +2,31 @@ import React from 'react';
 import { useTheme } from '../theme/ThemeProvider';
 import { light, dark } from '../ui/LiquidGlass';
 import { AlertTriangle, CheckCircle2 } from 'lucide-react';
+import useSourceRevisions from '@/hooks/useSourceRevisions';
 
 /**
- * StalenessIndicator — compares unified_dossier source dates against
- * the current DSP and Esoteric dates. If either source has been
- * regenerated since the last synthesis, shows a "stale" warning.
+ * StalenessIndicator — Phase 9: compares the content revisions the dossier was
+ * built from (unified_dossier.source_revision) with the current DSP and ESP, so
+ * same-day regenerations are detected. Dossiers built before revision tracking
+ * fall back to the day-granular source dates, and say so.
  */
 export default function StalenessIndicator({ unifiedDossier, dsp, esotericProfile }) {
   const { isDark } = useTheme();
   const t = isDark ? dark : light;
+  const built = unifiedDossier?.source_revision;
+  const revisionBased = !!(built?.dsp && built?.esp);
+  const current = useSourceRevisions(revisionBased ? dsp : null, revisionBased ? esotericProfile : null);
 
   if (!unifiedDossier?.date_synthesized) return null;
+  if (revisionBased && !current) return null; // revisions still computing
 
-  const dspStale = dsp?.date_of_synthesis && unifiedDossier.dsp_source_date
-    && dsp.date_of_synthesis !== unifiedDossier.dsp_source_date;
+  const dspStale = revisionBased
+    ? current.dsp !== built.dsp
+    : dsp?.date_of_synthesis && unifiedDossier.dsp_source_date && dsp.date_of_synthesis !== unifiedDossier.dsp_source_date;
 
-  const espStale = esotericProfile?.date_executed && unifiedDossier.esoteric_source_date
-    && esotericProfile.date_executed !== unifiedDossier.esoteric_source_date;
+  const espStale = revisionBased
+    ? current.esp !== built.esp
+    : esotericProfile?.date_executed && unifiedDossier.esoteric_source_date && esotericProfile.date_executed !== unifiedDossier.esoteric_source_date;
 
   const isStale = dspStale || espStale;
 
@@ -32,7 +40,9 @@ export default function StalenessIndicator({ unifiedDossier, dsp, esotericProfil
       }}>
         <CheckCircle2 style={{ width: 13, height: 13, color: '#10b981', flexShrink: 0 }} />
         <span style={{ fontSize: 11, color: '#10b981' }}>
-          Synthesis current — sources unchanged since {unifiedDossier.date_synthesized}
+          {revisionBased
+            ? `Synthesis current — DSP and Esoteric Profile content unchanged since ${unifiedDossier.date_synthesized}`
+            : `Source dates unchanged since ${unifiedDossier.date_synthesized} — this dossier predates revision tracking, so same-day changes are not detectable`}
         </span>
       </div>
     );

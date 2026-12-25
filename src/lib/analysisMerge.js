@@ -1,3 +1,5 @@
+import { evidenceStatus } from '@/lib/media/evidenceStatus';
+
 // ─── APOLLO ANALYSIS PRESERVATION / MERGE SEMANTICS ──────────────────────────
 // A processing run must NOT begin from an epistemically empty subject merely
 // because JavaScript initializes `results = {}`. The old runAnalysis() replaced
@@ -25,7 +27,7 @@ export function mergeAnalysisResults({ previous, fresh, failedRefreshes }) {
 // Conflict detection must run against the FINAL EFFECTIVE module set — not only
 // the modules regenerated during this run. Otherwise preserving a valid older
 // Behavioral Loop while regenerating Stylometry would skip a check that should
-// still occur. Logic itself is unchanged from the original implementation.
+// still occur. Logic is the original implementation plus the Phase 9 guards below.
 export function detectConflicts(effectiveResults) {
   const r = effectiveResults || {};
   const conflicts = [];
@@ -42,10 +44,15 @@ export function detectConflicts(effectiveResults) {
     }
   }
 
-  if (r.stylometric_fingerprint && r.affective_state) {
-    const textConf = r.stylometric_fingerprint?.confidence || 0;
-    const affectConf = r.affective_state?.confidence || 0;
-    if (Math.abs(textConf - affectConf) > 30) {
+  // Phase 9: compared only when the Bio-Signal module actually measured voice or
+  // faces (an absence-of-evidence certainty such as "0.99: nothing measurable"
+  // is not a confidence) and only when both confidences share one scale
+  // (modules report 0–1 or 0–100). A missing value is never read as 0.
+  if (r.stylometric_fingerprint && r.affective_state && [null, 'measured'].includes(evidenceStatus(r.affective_state))) {
+    const textConf = r.stylometric_fingerprint?.confidence;
+    const affectConf = r.affective_state?.confidence;
+    const comparable = typeof textConf === 'number' && typeof affectConf === 'number' && (textConf <= 1) === (affectConf <= 1);
+    if (comparable && Math.abs(textConf - affectConf) > 30) {
       conflicts.push({
         type: 'deception_flag',
         description: 'High Prob Deception - Bio-Signal conflicts with Text',

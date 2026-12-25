@@ -1,6 +1,6 @@
 # Kytheion Operating Directives
 ## Document ID: KOD-001-R-D-KYN
-## Last Updated: 2026-05-03
+## Last Updated: 2026-12-25
 ## Status: ACTIVE — READ BEFORE EVERY IMPLEMENTATION
 
 ---
@@ -27,6 +27,10 @@ These are not guidelines. They are mechanical procedures to follow every time.
 
 6. **Never touch `pages.config.js` imports** unless explicitly asked to add/remove a page.
 7. **When adding a NEW page:** Add a `<Route>` in `App.jsx` alongside the existing pagesConfig loop. Wrap it in `<LayoutWrapper>` to match existing pages.
+
+### Defect-Class Discipline
+
+10. **A lesson about a defect class is applied to the whole class.** Before closing an incident, sweep every pathway that shares the pattern (every generation schema, persistence boundary and renderer) and record each one as fixed or cleared. A successful API response is never proof of content: validate before persisting.
 
 ### Communication
 
@@ -60,6 +64,15 @@ Record specific failures here so the pattern is visible across sessions.
 **Correct procedure:** Check `pages.config.js` imports first. Edit files in-place with `find_replace`. Never change extensions. Never delete+recreate.
 
 **Rule generated:** Rules 1, 2, 3, 4, 5 above.
+
+### 2026-12-24 — The Unswept Lesson
+**What happened:** The 2026-08-11 hollow-DSP lesson ("the schema IS the contract — never leave a nested section as a bare object") was applied to the DSP schema only. The dossier convergence map kept the same bare-object contract and produced a dossier marked complete with 40 null values (Caden), an earlier export with "Domain" placeholders, and a manufactured zero map (Kenneth Espree).
+
+**Root cause:** The fix was scoped to the reported symptom instead of the defect class. The other generation contracts were never swept, and renderer fallbacks concealed the missing data.
+
+**Correct procedure:** When a lesson names a defect class, inventory every pathway that shares the pattern and fix or explicitly clear each one before closing the incident (Phase 9, finding F11).
+
+**Rule generated:** Rule 10 above.
 
 ---
 

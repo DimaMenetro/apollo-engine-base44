@@ -40,9 +40,12 @@ export function profile(items, field, limit) {
 
 const line = (s) => `- ${s.name}: present ${pct(s.presence)}, mean ${num(s.mean)}, peak ${num(s.peak)} @ ${clock(s.peakAt)}`;
 
-// Attribute each measurement to the transcript speaker it overlaps most.
+// Attribute each measurement to the transcript speaker it overlaps most. Phase 9:
+// with several voices this is the only profile given, at full depth per speaker;
+// measurements overlapping no transcript speech stay unattributed.
 function bySpeaker(measurements, segments) {
   const groups = new Map();
+  let unattributed = 0;
   for (const m of measurements) {
     let speaker = null;
     let overlap = 0;
@@ -50,12 +53,16 @@ function bySpeaker(measurements, segments) {
       const o = Math.min(m.end, s.end) - Math.max(m.start, s.start);
       if (o > overlap) { overlap = o; speaker = s.speaker; }
     }
-    if (speaker == null) continue;
+    if (speaker == null) { unattributed++; continue; }
     if (!groups.has(speaker)) groups.set(speaker, []);
     groups.get(speaker).push(m);
   }
-  return [...groups.entries()].map(([speaker, ms]) =>
-    `- Speaker ${speaker} (${ms.length} measurements): ${profile(ms, 'expressions', 6).map((s) => `${s.name} ${num(s.mean)} (${pct(s.presence)})`).join(', ')} | voice: ${profile(ms, 'voice', 4).map((s) => s.name).join(', ') || 'none registered'}`);
+  const lines = [];
+  for (const [speaker, ms] of groups) {
+    lines.push(`SPEAKER ${speaker} (${ms.length} measurements)`, ...profile(ms, 'expressions', 12).map(line), `Speaker ${speaker} voice attributes:`, ...profile(ms, 'voice', 10).map(line));
+  }
+  if (unattributed) lines.push(`UNATTRIBUTED: ${unattributed} measurement${unattributed > 1 ? 's' : ''} overlap no transcript speech and are not assigned to any speaker`);
+  return lines;
 }
 
 export function speechSection(parts, segments, durationMs) {
@@ -64,16 +71,22 @@ export function speechSection(parts, segments, durationMs) {
   if (!measurements.length) {
     return { text: `SPEECH EXPRESSION (Hume): no speech detected in ${clock(durationMs)} of audio.`, speechMs, top: [] };
   }
-  const expr = profile(measurements, 'expressions', 12);
-  const lines = [
+  const header = [
     `SPEECH EXPRESSION (Hume · ${measurements.length} measurements over ${clock(speechMs)} of speech in ${clock(durationMs)} of audio)`,
     'How strongly the voice conveys each expression to listeners; present = share of measurements where it registered.',
+  ];
+  // Phase 9: several voices → no pooled profile; scores of different people are
+  // never averaged into one subject profile.
+  if (new Set(segments.map((s) => s.speaker).filter(Boolean)).size > 1) {
+    const lines = [...header, 'BY SPEAKER (each measurement attributed to the transcript speaker it overlaps most; no pooled profile is given because several voices are present)', ...bySpeaker(measurements, segments)];
+    return { text: lines.join('\n'), speechMs, top: null };
+  }
+  const expr = profile(measurements, 'expressions', 12);
+  const lines = [
+    ...header,
     ...expr.map(line),
     'VOICE ATTRIBUTES (how strongly listeners would hear each vocal quality)',
     ...profile(measurements, 'voice', 10).map(line),
   ];
-  if (new Set(segments.map((s) => s.speaker).filter(Boolean)).size > 1) {
-    lines.push('BY SPEAKER (each measurement attributed to the transcript speaker it overlaps most)', ...bySpeaker(measurements, segments));
-  }
   return { text: lines.join('\n'), speechMs, top: expr.slice(0, 6).map((s) => [s.name, +s.presence.toFixed(2), +s.mean.toFixed(2)]) };
 }

@@ -6,6 +6,7 @@ import {
   ResponsiveContainer, Legend,
 } from 'recharts';
 import { Waypoints } from 'lucide-react';
+import { convergenceMapStatus } from '@/lib/convergenceMapStatus';
 
 /**
  * ConvergenceRadar — Phase 3d visual #1
@@ -24,8 +25,10 @@ export default function ConvergenceRadar({ convergenceMap }) {
   const t = isDark ? dark : light;
 
   const data = useMemo(() => {
-    if (!convergenceMap) return [];
-    const { convergence_points = [], divergence_points = [] } = convergenceMap;
+    // Only a map that passes its contract is plotted; no default agreement or
+    // tension is ever substituted (ConvergenceMap shows the failure instead).
+    if (convergenceMapStatus(convergenceMap).state !== 'valid') return [];
+    const { convergence_points, divergence_points } = convergenceMap;
 
     // Build a domain → scores map
     const domainMap = {};
@@ -34,7 +37,7 @@ export default function ConvergenceRadar({ convergenceMap }) {
       if (!pt.domain) return;
       domainMap[pt.domain] = {
         domain: pt.domain,
-        agreement: pt.confidence ?? 70,
+        agreement: pt.confidence,
         tension: 0,
       };
     });
@@ -44,7 +47,7 @@ export default function ConvergenceRadar({ convergenceMap }) {
       if (!domainMap[pt.domain]) {
         domainMap[pt.domain] = { domain: pt.domain, agreement: 0, tension: 0 };
       }
-      domainMap[pt.domain].tension = TENSION_SCORE[pt.tension_value] || 40;
+      domainMap[pt.domain].tension = TENSION_SCORE[pt.tension_value];
     });
 
     return Object.values(domainMap);
@@ -52,9 +55,10 @@ export default function ConvergenceRadar({ convergenceMap }) {
 
   if (!data.length) return null;
 
-  const scoreColor = (convergenceMap?.overall_alignment_score ?? 0) >= 75
+  const alignment = convergenceMap.overall_alignment_score;
+  const scoreColor = alignment >= 75
     ? '#10b981'
-    : (convergenceMap?.overall_alignment_score ?? 0) >= 50
+    : alignment >= 50
       ? '#f59e0b'
       : '#f43f5e';
 

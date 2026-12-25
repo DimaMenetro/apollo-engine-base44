@@ -1,6 +1,7 @@
 import { base44 } from '@/api/base44Client';
 import { validateFileUrl } from '@/lib/validateFileUrl';
 import { analyzeMediaSource } from '@/lib/media/analyzeMediaSource';
+import { annotateMediaResult } from '@/lib/media/evidenceStatus';
 
 // ─── APOLLO EVIDENCE PROCESSING ───────────────────────────────────────────────
 // Replaces the March-era hard cap `fileUrls.slice(0, 3)` in Processing.jsx,
@@ -284,13 +285,15 @@ export async function analyzeModuleEvidence({ instruction, fileUrls, onStage }) 
   };
 
   return {
-    result: {
+    // Phase 9: media-bearing results carry evidence status, measurement
+    // availability and subject attribution separately from `confidence`.
+    result: annotateMediaResult({
       ...merged,
       preprocessing_info: dispositions
         .map(d => `${d.source}: ${d.disposition.toUpperCase()} — ${d.detail}`)
         .join(' | '),
       evidence_coverage: coverage,
-    },
+    }),
     coverage,
   };
 }

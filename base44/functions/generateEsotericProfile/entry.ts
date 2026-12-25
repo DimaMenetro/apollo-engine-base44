@@ -1,4 +1,7 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.21';
+import { describeErrors } from '../../shared/convergenceContract.ts';
+import { computeFacts, factsPromptBlock, GENERATOR_VERSION } from './facts.ts';
+import { validateGeneratedProfile, EXECUTION_STATUSES } from './validate.ts';
 
 Deno.serve(async (req) => {
   try {
@@ -33,36 +36,15 @@ Deno.serve(async (req) => {
     const subjectName = subject.name || 'Unknown Subject';
     const executionMode = mode || 'PRESENT-STATE';
 
-    const dspSummary = subject.dsp?.executive_summary
-      ? subject.dsp.executive_summary.slice(0, 600)
-      : '';
-
+    // Phase 9: generated from birth data only. The DSP is no longer placed in
+    // the prompts (it was silently truncated to 600 chars and made DSP–ESP
+    // agreement non-independent). Natal and numerological facts are computed
+    // once, deterministically, and shared by all four calls.
     const now = new Date();
     const today = now.toISOString().split('T')[0];
     const currentYear = now.getFullYear();
     const currentMonth = now.getMonth() + 1;
-
-    // Pre-compute Personal Year so the LLM cannot hallucinate it
-    // Personal Year = reduce(birth_day + birth_month + current_year digits)
-    const dobMatch = date_of_birth.match(/(\d{1,2})[\/\-\s]?(\w+)[\/\-\s,\s]+(\d{4})/i);
-    const monthMap = { january:1,february:2,march:3,april:4,may:5,june:6,july:7,august:8,september:9,october:10,november:11,december:12 };
-    let personalYearNote = '';
-    try {
-      // Parse birth month and day from whatever format is provided
-      const rawDob = date_of_birth.toLowerCase().trim();
-      let bMonth = null, bDay = null;
-      for (const [name, num] of Object.entries(monthMap)) {
-        if (rawDob.includes(name)) { bMonth = num; break; }
-      }
-      const dayMatch = rawDob.match(/\b(\d{1,2})\b/);
-      if (dayMatch) bDay = parseInt(dayMatch[1]);
-      if (bMonth && bDay) {
-        const reduce = (n) => { while (n > 9 && n !== 11 && n !== 22 && n !== 33) { n = String(n).split('').reduce((a,d) => a+parseInt(d),0); } return n; };
-        const yearDigits = String(currentYear).split('').reduce((a,d) => a+parseInt(d),0);
-        const personalYear = reduce(bDay + bMonth + yearDigits);
-        personalYearNote = `\nPRE-COMPUTED (do not recalculate): Personal Year for ${currentYear} = ${personalYear} (birth day ${bDay} + birth month ${bMonth} + ${currentYear} digit sum ${yearDigits} = reduced to ${personalYear})`;
-      }
-    } catch(_) {}
+    const facts = await computeFacts(inputs, now);
 
     const baseParams = `Subject: ${subjectName}
 Full Birth Name: ${full_birth_name}
@@ -70,12 +52,12 @@ Date of Birth: ${date_of_birth}
 Time of Birth: ${time_of_birth || 'Not provided — Reduced-Fidelity'}
 Place of Birth: ${place_of_birth}
 Mode: ${executionMode}
-CURRENT DATE: ${today} — Year: ${currentYear}, Month: ${currentMonth}. Use ONLY this date for all transit, progression, and personal year calculations. Do NOT use any other year.${personalYearNote}${timeframe ? `\nTimeframe: ${timeframe}` : ''}${focus ? `\nFocus: ${focus}` : ''}${dspSummary ? `\nDSP Summary: ${dspSummary}` : ''}`;
+CURRENT DATE: ${today} — Year: ${currentYear}, Month: ${currentMonth}. Use ONLY this date for all transit and progression estimates. Do NOT use any other year.${timeframe ? `\nTimeframe: ${timeframe}` : ''}${focus ? `\nFocus: ${focus}` : ''}\n\n${factsPromptBlock(facts)}`;
 
     const llm = (prompt, schema) => base44.asServiceRole.integrations.Core.InvokeLLM({
       model: 'gemini_3_flash',
       prompt,
-      response_json_schema: { type: 'object', properties: schema }
+      response_json_schema: { type: 'object', additionalProperties: false, required: Object.keys(schema), properties: schema }
     });
 
     // ── ALL 4 CALLS in a SINGLE parallel batch ──
@@ -86,11 +68,11 @@ CURRENT DATE: ${today} — Year: ${currentYear}, Month: ${currentMonth}. Use ONL
     const [rA, rB, rC, rD] = await Promise.all([
 
       // A: Inquiry Frame + Calculations
-      llm(`CP-012 PHASE I–II\n${baseParams}\n\nINSTRUCTION: Proceed immediately with your best calculations using standard assumptions (tropical zodiac, Placidus houses, Western numerology Pythagorean system). Do NOT ask clarifying questions.\n\nPHASE I: Show astrological calculations (Sun/Moon/Rising using TOB if provided) and numerological calculations (Life Path, Expression, Soul Urge, Personal Year). Show your arithmetic.\n\nPHASE II — Inquiry Frame: Answer these 3 questions with analytical depth (2 paragraphs each):\n1. What emotional pattern / developmental task is currently activated?\n2. Is subject in rupture, reintegration, plateau, or threshold transit?\n3. Which relational/identity pattern is repeating and what mechanism drives it now?\nNo vague symbolic language. Every claim anchored to a specific planetary or numerological mechanism.`,
+      llm(`CP-012 PHASE I–II\n${baseParams}\n\nINSTRUCTION: Proceed immediately. Do NOT ask clarifying questions. Use the tropical zodiac, Placidus houses and Pythagorean numerology.\n\nPHASE I: Open the inquiry frame with a short "Natal facts" paragraph that restates the Sun, Moon, Ascendant, Midheaven and numerology values exactly as given in DETERMINISTIC FACTS (never recalculate or alter them; do not reproduce these instructions, the subject header or the current-date line). For placements not listed there, give your best estimates and label each one approximate.\n\nPHASE II — Inquiry Frame: Answer these 3 questions with analytical depth (2 paragraphs each):\n1. What emotional pattern / developmental task is currently activated?\n2. Is subject in rupture, reintegration, plateau, or threshold transit?\n3. Which relational/identity pattern is repeating and what mechanism drives it now?\nNo vague symbolic language. Every claim anchored to a specific planetary or numerological mechanism.`,
         { inquiry_frame: { type: 'string' } }),
 
       // B: Astrological + Numerological Interpretation
-      llm(`CP-012 PHASE III–IV\n${baseParams}\n\nINSTRUCTION: Proceed immediately with your best calculations using standard assumptions (tropical zodiac, Placidus houses, Western Pythagorean numerology). Do NOT ask clarifying questions.\n\nPHASE III — Astrological Interpretation (Node Alpha): Time-governed psychodynamic map. Current transits and progressions that are active now. Reference specific degrees and aspects. 3 tight paragraphs.\n\nPHASE IV — Numerological Interpretation (Node Beta): Structural cycle architecture. Life Path lesson, current pinnacle/challenge, personal year meaning. 2 tight paragraphs.\n\nNo vague language. Every claim mechanistically grounded.`,
+      llm(`CP-012 PHASE III–IV\n${baseParams}\n\nINSTRUCTION: Proceed immediately. Do NOT ask clarifying questions. The DETERMINISTIC FACTS above are authoritative: use them exactly and never contradict them. Transits, progressions and unlisted placements are model estimates: label them approximate.\n\nPHASE III — Astrological Interpretation (Node Alpha): Time-governed psychodynamic map. Current transits and progressions that are active now. Reference specific degrees and aspects. 3 tight paragraphs.\n\nPHASE IV — Numerological Interpretation (Node Beta): Structural cycle architecture. Life Path lesson, current pinnacle/challenge, personal year meaning. 2 tight paragraphs.\n\nNo vague language. Every claim mechanistically grounded.`,
         { astrological_interpretation: { type: 'string' }, numerological_interpretation: { type: 'string' } }),
 
       // C: Synthesis + Threshold + Strategic
@@ -98,18 +80,20 @@ CURRENT DATE: ${today} — Year: ${currentYear}, Month: ${currentMonth}. Use ONL
         { unified_emotional_synthesis: { type: 'string' }, threshold_assessment: { type: 'string' }, strategic_translation: { type: 'string' } }),
 
       // D: Limitation Statement + SME Validation
-      llm(`CP-012 PHASE VIII\n${baseParams}\n\nINSTRUCTION: Proceed immediately. Do NOT ask clarifying questions.\n\nLIMITATION STATEMENT: In 1 paragraph, describe the material constraints affecting confidence in this reading — missing TOB impact, calculation approximations, fidelity caveats.\n\nSME VALIDATION: Honestly assess whether each criterion was met (true/false) and set execution_status to COMPLIANT or NONCOMPLIANT.`,
+      llm(`CP-012 PHASE VIII\n${baseParams}\n\nINSTRUCTION: Proceed immediately. Do NOT ask clarifying questions.\n\nLIMITATION STATEMENT: In 1 paragraph, describe the material constraints affecting confidence in this reading — missing TOB impact, calculation approximations, fidelity caveats. State which values were computed deterministically and which are model estimates.\n\nSME VALIDATION: Honestly assess whether each criterion was met (true/false) and set execution_status to COMPLIANT or NONCOMPLIANT.`,
         {
           limitation_statement: { type: 'string' },
           sme_validation: {
             type: 'object',
+            additionalProperties: false,
+            required: ['astrology_governed_timing', 'numerology_governed_structure', 'emotional_depth_prioritized', 'practical_translation_achieved', 'generic_horoscope_drift_avoided', 'execution_status'],
             properties: {
               astrology_governed_timing: { type: 'boolean' },
               numerology_governed_structure: { type: 'boolean' },
               emotional_depth_prioritized: { type: 'boolean' },
               practical_translation_achieved: { type: 'boolean' },
               generic_horoscope_drift_avoided: { type: 'boolean' },
-              execution_status: { type: 'string' }
+              execution_status: { type: 'string', enum: EXECUTION_STATUSES }
             }
           }
         }),
@@ -118,12 +102,23 @@ CURRENT DATE: ${today} — Year: ${currentYear}, Month: ${currentMonth}. Use ONL
     const unwrap = (r) => r?.response ?? r;
     const [a, b, c, d] = [unwrap(rA), unwrap(rB), unwrap(rC), unwrap(rD)];
 
+    // Validate before persisting: a successful response alone is not a profile.
+    // On failure nothing is written, so the previous profile stays intact.
+    const generated = { ...a, ...b, ...c, ...d };
+    const problems = validateGeneratedProfile(generated);
+    if (problems.length) {
+      return Response.json({ error: `Esoteric Profile generation failed validation; nothing was saved: ${describeErrors(problems)}` }, { status: 502 });
+    }
+
     const esotericProfile = {
-      ...a, ...b, ...c, ...d,
+      ...generated,
       input_fidelity: fidelityState,
-      execution_status: d?.sme_validation?.execution_status || 'COMPLIANT',
+      execution_status: generated.sme_validation.execution_status,
       date_executed: new Date().toISOString().split('T')[0],
       include_in_dsp: subject.esoteric_profile?.include_in_dsp || false,
+      generator_version: GENERATOR_VERSION,
+      dsp_conditioned: false,
+      computed_facts: facts,
     };
 
     await base44.asServiceRole.entities.Subject.update(subject_id, {

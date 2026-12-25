@@ -17,7 +17,8 @@ const CONVERGENCE_FIELDS = ['domain', 'dsp_evidence', 'esoteric_evidence', 'sign
 const DIVERGENCE_FIELDS = ['domain', 'dsp_position', 'esoteric_position', 'arbitration'];
 
 const normalize = (s) => s.replace(/\s+/g, ' ').trim().toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim();
-const isHollow = (v) => typeof v !== 'string' || PLACEHOLDERS.has(normalize(v));
+const repeatedChar = (v) => { const c = v.replace(/\s/g, ''); return c.length > 0 && /^(.)\1*$/u.test(c); };
+const isHollow = (v) => typeof v !== 'string' || PLACEHOLDERS.has(normalize(v)) || repeatedChar(v);
 export const isScore = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100;
 
 // → { state: 'valid' | 'invalid', problems: string[], notes: string[] }

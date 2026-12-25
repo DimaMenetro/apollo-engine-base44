@@ -114,7 +114,7 @@ export default function UnifiedDossier() {
         queryClient.invalidateQueries(['subject', subjectId]);
       }
     } catch (e) {
-      setSynthError(e.message || 'Synthesis failed');
+      setSynthError(e.response?.data?.error || e.message || 'Synthesis failed');
       failProcessing(subjectId);
     } finally {
       setIsSynthesizing(false);
