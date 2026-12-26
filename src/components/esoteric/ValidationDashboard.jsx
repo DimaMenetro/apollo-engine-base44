@@ -2,6 +2,8 @@ import React from 'react';
 import { useTheme } from '../theme/ThemeProvider';
 import { light, dark } from '../ui/LiquidGlass';
 import { Star } from 'lucide-react';
+import { isSmeAssessed } from '@/lib/espValidation';
+import SmeNotAssessed from './SmeNotAssessed';
 
 /**
  * ValidationDashboard — replaces the flat checklist with horizontal gauge bars
@@ -21,6 +23,7 @@ export default function ValidationDashboard({ validation }) {
   const t = isDark ? dark : light;
 
   if (!validation) return null;
+  if (!isSmeAssessed(validation)) return <SmeNotAssessed />;
 
   const isCompliant = validation.execution_status === 'COMPLIANT';
   const passCount = CRITERIA.filter(c => validation[c.key]).length;
@@ -90,6 +93,7 @@ export default function ValidationDashboard({ validation }) {
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 8 }}>
           {CRITERIA.map(c => {
             const passed = validation[c.key];
+            const p = validation.probabilities?.[c.key];
             return (
               <div key={c.key} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <span style={{ fontSize: 9, color: t.muted, minWidth: 70, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
@@ -113,9 +117,9 @@ export default function ValidationDashboard({ validation }) {
                 <span style={{
                   fontSize: 9, fontFamily: 'monospace', fontWeight: 600,
                   color: passed ? arcColor : '#f43f5e',
-                  minWidth: 28,
+                  minWidth: 56,
                 }}>
-                  {passed ? 'PASS' : 'FAIL'}
+                  {passed ? 'PASS' : 'FAIL'}{typeof p === 'number' ? ` · ${p.toFixed(2)}` : ''}
                 </span>
               </div>
             );

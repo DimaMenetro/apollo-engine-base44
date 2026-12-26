@@ -1,4 +1,5 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.23';
+import { isSmeAssessed, smeStatusLabel, SME_CRITERIA } from '../../shared/smeValidation.ts';
 import { jsPDF } from 'npm:jspdf@4.0.0';
 import { displayBlockingErrors, describeErrors } from '../../shared/convergenceContract.ts';
 
@@ -712,7 +713,7 @@ Deno.serve(async (req) => {
           doc.text('CP-012-O-D-ESP', pageW / 2, margin.y, { align: 'center' });
           margin.y += 5;
           doc.setTextColor(...rgb(theme.muted));
-          doc.text(`Fidelity: ${esp.input_fidelity || 'N/A'}  •  Status: ${esp.execution_status || 'N/A'}  •  Executed: ${esp.date_executed || 'N/A'}`, pageW / 2, margin.y, { align: 'center' });
+          doc.text(`Fidelity: ${esp.input_fidelity || 'N/A'}  •  Status: ${smeStatusLabel(esp)}  •  Executed: ${esp.date_executed || 'N/A'}`, pageW / 2, margin.y, { align: 'center' });
           margin.y += 14;
 
           doc.addPage();
@@ -721,7 +722,7 @@ Deno.serve(async (req) => {
         } else {
           doc.setFontSize(7);
           doc.setTextColor(...rgb(theme.muted));
-          doc.text(`Fidelity: ${esp.input_fidelity || 'N/A'}  •  Status: ${esp.execution_status || 'N/A'}  •  Executed: ${esp.date_executed || 'N/A'}`, margin.left, margin.y);
+          doc.text(`Fidelity: ${esp.input_fidelity || 'N/A'}  •  Status: ${smeStatusLabel(esp)}  •  Executed: ${esp.date_executed || 'N/A'}`, margin.left, margin.y);
           margin.y += 8;
         }
 
@@ -742,31 +743,31 @@ Deno.serve(async (req) => {
           margin.y += 3;
         }
 
-        // SME Validation
+        // SME Validation — a label without a question set was never assessed
         if (esp.sme_validation) {
           sectionHeader(doc, theme, margin, '✓', 'SME VALIDATION CHECK', theme.green);
-          const checks = [
-            ['Astrology Governed Timing', esp.sme_validation.astrology_governed_timing],
-            ['Numerology Governed Structure', esp.sme_validation.numerology_governed_structure],
-            ['Emotional Depth Prioritized', esp.sme_validation.emotional_depth_prioritized],
-            ['Practical Translation Achieved', esp.sme_validation.practical_translation_achieved],
-            ['Generic Horoscope Drift Avoided', esp.sme_validation.generic_horoscope_drift_avoided],
-          ];
-          for (const [label, val] of checks) {
-            ensureSpace(doc, 5, theme, margin);
-            const passed = val === true;
+          const v = esp.sme_validation;
+          if (!isSmeAssessed(v)) {
+            wrappedText(doc, theme, margin, 'Not assessed. The stored label was recorded by a generation step that never saw this reading, so it carries no information about the reading. Regenerating the profile assesses the reading itself.');
+            margin.y += 3;
+          } else {
+            for (const [key, label] of SME_CRITERIA) {
+              ensureSpace(doc, 5, theme, margin);
+              const passed = v[key] === true;
+              const p = v.probabilities?.[key];
+              doc.setFontSize(8);
+              doc.setTextColor(...rgb(passed ? theme.green : theme.rose));
+              doc.text(passed ? '✓' : '✗', margin.left, margin.y);
+              doc.setTextColor(...rgb(theme.text));
+              doc.text(typeof p === 'number' ? `${label} (${p.toFixed(2)})` : label, margin.left + 6, margin.y);
+              margin.y += 5;
+            }
+            margin.y += 2;
             doc.setFontSize(8);
-            doc.setTextColor(...rgb(passed ? theme.green : theme.rose));
-            doc.text(passed ? '✓' : '✗', margin.left, margin.y);
-            doc.setTextColor(...rgb(theme.text));
-            doc.text(label, margin.left + 6, margin.y);
-            margin.y += 5;
+            doc.setTextColor(...rgb(theme.muted));
+            doc.text(`Execution Status: ${v.execution_status} · assessed against this reading (${v.question_set})`, margin.left, margin.y);
+            margin.y += 6;
           }
-          margin.y += 2;
-          doc.setFontSize(8);
-          doc.setTextColor(...rgb(theme.muted));
-          doc.text(`Execution Status: ${esp.sme_validation.execution_status || 'N/A'}`, margin.left, margin.y);
-          margin.y += 6;
         }
       }
     }

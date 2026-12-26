@@ -1,15 +1,16 @@
-import { createClientFromRequest } from 'npm:@base44/sdk@0.8.21';
+import { createClientFromRequest } from 'npm:@base44/sdk@0.8.54';
 import { describeErrors } from '../../shared/convergenceContract.ts';
 import { computeFacts, factsPromptBlock, GENERATOR_VERSION } from './facts.ts';
-import { validateGeneratedProfile, EXECUTION_STATUSES } from './validate.ts';
+import { validateGeneratedProfile } from './validate.ts';
+import { assessReading } from './sme.ts';
 
-Deno.serve(async (req) => {
+export default async function (req) {
   try {
     const base44 = createClientFromRequest(req);
-    const user = await base44.auth.me();
+    const user = await base44.auth.me().catch((e) => (e.status === 401 ? null : Promise.reject(e)));
     if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
 
-    const { subject_id } = await req.json();
+    const { subject_id, revalidate } = await req.json().catch(() => ({}));
     if (!subject_id) return Response.json({ error: 'subject_id required' }, { status: 400 });
 
     const subjects = await base44.asServiceRole.entities.Subject.filter({ id: subject_id });
@@ -20,6 +21,20 @@ Deno.serve(async (req) => {
     // Only the creator or an admin may read/regenerate this subject's esoteric profile.
     if (subject.created_by_id !== user.id && user.role !== 'admin') {
       return Response.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    // Re-assess the stored reading only, without regenerating it. Limited to
+    // readings generated from birth data alone with computed facts (Phase 9 or
+    // later); older readings must be regenerated.
+    if (revalidate) {
+      const stored = subject.esoteric_profile;
+      if (!stored?.computed_facts || stored.dsp_conditioned !== false) {
+        return Response.json({ error: 'Only a profile generated from birth data alone (Phase 9 or later) can be re-assessed. Regenerate this profile instead.' }, { status: 409 });
+      }
+      const sme_validation = await assessReading(base44, stored);
+      const esotericProfile = { ...stored, sme_validation, execution_status: sme_validation.execution_status };
+      await base44.asServiceRole.entities.Subject.update(subject_id, { esoteric_profile: esotericProfile });
+      return Response.json({ success: true, esoteric_profile: esotericProfile });
     }
 
     const inputs = subject.esoteric_inputs || {};
@@ -79,24 +94,10 @@ CURRENT DATE: ${today} — Year: ${currentYear}, Month: ${currentMonth}. Use ONL
       llm(`CP-012 PHASE V–VII\n${baseParams}\n\nINSTRUCTION: Proceed immediately. Do NOT ask clarifying questions. Use standard astrological and numerological assumptions.\n\nPHASE V–VI — Unified Emotional Synthesis: Reconcile astrology (timing) and numerology (structure) into one subject model. Dominant emotional pattern, core defense, relational pattern, current threshold state. If divergent, declare tension explicitly. 3 paragraphs.\n\nPHASE VI — Threshold Assessment: Current phase (rupture/reintegration/plateau/threshold transit). What is being crossed, what this period demands. 2 paragraphs.\n\nPHASE VII — Strategic Translation: Concrete behavioral, relational, and developmental implications. Specific and practical. 2 paragraphs.`,
         { unified_emotional_synthesis: { type: 'string' }, threshold_assessment: { type: 'string' }, strategic_translation: { type: 'string' } }),
 
-      // D: Limitation Statement + SME Validation
-      llm(`CP-012 PHASE VIII\n${baseParams}\n\nINSTRUCTION: Proceed immediately. Do NOT ask clarifying questions.\n\nLIMITATION STATEMENT: In 1 paragraph, describe the material constraints affecting confidence in this reading — missing TOB impact, calculation approximations, fidelity caveats. State which values were computed deterministically and which are model estimates.\n\nSME VALIDATION: Honestly assess whether each criterion was met (true/false) and set execution_status to COMPLIANT or NONCOMPLIANT.`,
-        {
-          limitation_statement: { type: 'string' },
-          sme_validation: {
-            type: 'object',
-            additionalProperties: false,
-            required: ['astrology_governed_timing', 'numerology_governed_structure', 'emotional_depth_prioritized', 'practical_translation_achieved', 'generic_horoscope_drift_avoided', 'execution_status'],
-            properties: {
-              astrology_governed_timing: { type: 'boolean' },
-              numerology_governed_structure: { type: 'boolean' },
-              emotional_depth_prioritized: { type: 'boolean' },
-              practical_translation_achieved: { type: 'boolean' },
-              generic_horoscope_drift_avoided: { type: 'boolean' },
-              execution_status: { type: 'string', enum: EXECUTION_STATUSES }
-            }
-          }
-        }),
+      // D: Limitation Statement. The SME validation is not generated here: this
+      // call never sees the reading. It is assessed after generation (sme.ts).
+      llm(`CP-012 PHASE VIII\n${baseParams}\n\nINSTRUCTION: Proceed immediately. Do NOT ask clarifying questions.\n\nLIMITATION STATEMENT: In 1 paragraph, describe the material constraints affecting confidence in this reading — missing TOB impact, calculation approximations, fidelity caveats. State which values were computed deterministically and which are model estimates.`,
+        { limitation_statement: { type: 'string' } }),
     ]);
 
     const unwrap = (r) => r?.response ?? r;
@@ -110,10 +111,15 @@ CURRENT DATE: ${today} — Year: ${currentYear}, Month: ${currentMonth}. Use ONL
       return Response.json({ error: `Esoteric Profile generation failed validation; nothing was saved: ${describeErrors(problems)}` }, { status: 502 });
     }
 
+    // CP-012 §4.20 judged on the reading itself, after generation. If the
+    // assessment fails, nothing is saved and the previous profile stays intact.
+    const sme_validation = await assessReading(base44, { ...generated, computed_facts: facts });
+
     const esotericProfile = {
       ...generated,
+      sme_validation,
       input_fidelity: fidelityState,
-      execution_status: generated.sme_validation.execution_status,
+      execution_status: sme_validation.execution_status,
       date_executed: new Date().toISOString().split('T')[0],
       include_in_dsp: subject.esoteric_profile?.include_in_dsp || false,
       generator_version: GENERATOR_VERSION,
@@ -129,4 +135,4 @@ CURRENT DATE: ${today} — Year: ${currentYear}, Month: ${currentMonth}. Use ONL
   } catch (error) {
     return Response.json({ error: error.message }, { status: 500 });
   }
-});
+}

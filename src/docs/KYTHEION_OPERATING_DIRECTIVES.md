@@ -1,6 +1,6 @@
 # Kytheion Operating Directives
 ## Document ID: KOD-001-R-D-KYN
-## Last Updated: 2026-12-25
+## Last Updated: 2026-12-26
 ## Status: ACTIVE — READ BEFORE EVERY IMPLEMENTATION
 
 ---
@@ -36,6 +36,7 @@ These are not guidelines. They are mechanical procedures to follow every time.
 ### Defect-Class Discipline
 
 10. **A lesson about a defect class is applied to the whole class.** Before closing an incident, sweep every pathway that shares the pattern (every generation schema, persistence boundary and renderer) and record each one as fixed or cleared. A successful API response is never proof of content: validate before persisting.
+11. **Read back every field a changed path writes.** After a live test, inspect every persisted field the path produces, verdicts and status labels included, not only the fields the change targeted. An unexpected value in an untargeted field is a finding, not noise. A validator that cannot see what it validates is not a validation.
 
 ---
 
@@ -73,6 +74,15 @@ Record specific failures here so the pattern is visible across sessions.
 **Correct procedure:** When a lesson names a defect class, inventory every pathway that shares the pattern and fix or explicitly clear each one before closing the incident (Phase 9, finding F11).
 
 **Rule generated:** Rule 10 above.
+
+### 2026-12-26 — The Unread Verdict
+**What happened:** The 2026-12-25 live test of the repaired ESP generator persisted a NONCOMPLIANT label (four of five checks false) on the synthetic subject. The verification inspected facts, independence, inconsistencies and approximate labels, but never read the compliance fields. The operator found the same label on Caden's regenerated profile.
+
+**Root cause:** Verification covered only the fields the change targeted. The label itself had been produced since 2026-03-23 by a call that never saw the reading, so it reflected the prompt, not the content.
+
+**Correct procedure:** After every live test, read back every field the changed path persists. Before trusting any validator, confirm what it is shown.
+
+**Rule generated:** Rule 11 above.
 
 ---
 

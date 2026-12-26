@@ -7,6 +7,7 @@ import { useTheme } from '../components/theme/ThemeProvider';
 import { light, dark, glassCard } from '../components/ui/LiquidGlass';
 import { Search, Filter, Clock, CheckCircle2, Activity, FileSearch, ChevronRight, Users, Star } from 'lucide-react';
 import { format } from 'date-fns';
+import { smeStatusLabel, NOT_ASSESSED } from '@/lib/espValidation';
 
 const statusConfig = {
   intake:     { label: 'Intake',     color: { bg: 'rgba(100,116,139,0.15)', text: '#94a3b8', border: 'rgba(100,116,139,0.25)' }, icon: Clock        },
@@ -266,7 +267,8 @@ export default function Reports() {
                   filteredESP.map((subject) => {
                     const ep = subject.esoteric_profile;
                     const fidelityStyle = fidelityColors[ep.input_fidelity] || fidelityColors['REDUCED-FIDELITY'];
-                    const isCompliant = ep.execution_status === 'COMPLIANT';
+                    const status = smeStatusLabel(ep);
+                    const statusColor = status === 'COMPLIANT' ? '#10b981' : status === NOT_ASSESSED ? '#94a3b8' : '#f43f5e';
 
                     return (
                       <tr key={subject.id} style={{ borderBottom: `1px solid ${dividerColor}` }}
@@ -283,8 +285,8 @@ export default function Reports() {
                           </span>
                         </td>
                         <td style={{ padding: '14px 20px' }}>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', fontSize: 11, fontWeight: 600, padding: '4px 10px', borderRadius: 999, background: isCompliant ? 'rgba(16,185,129,0.12)' : 'rgba(244,63,94,0.12)', color: isCompliant ? '#10b981' : '#f43f5e', border: `1px solid ${isCompliant ? 'rgba(16,185,129,0.25)' : 'rgba(244,63,94,0.25)'}` }}>
-                            {ep.execution_status || '—'}
+                          <span style={{ display: 'inline-flex', alignItems: 'center', fontSize: 11, fontWeight: 600, padding: '4px 10px', borderRadius: 999, background: `${statusColor}1f`, color: statusColor, border: `1px solid ${statusColor}40` }}>
+                            {status || '—'}
                           </span>
                         </td>
                         <td style={{ padding: '14px 20px' }}>

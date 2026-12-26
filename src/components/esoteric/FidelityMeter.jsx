@@ -1,6 +1,7 @@
 import React from 'react';
 import { useTheme } from '../theme/ThemeProvider';
 import { light, dark } from '../ui/LiquidGlass';
+import { NOT_ASSESSED } from '@/lib/espValidation';
 
 /**
  * FidelityMeter — authoritative signal-bar indicator showing data completeness.
@@ -19,8 +20,7 @@ export default function FidelityMeter({ fidelity, executionStatus, dateExecuted 
   const t = isDark ? dark : light;
 
   const level = LEVELS[fidelity] || LEVELS['HALTED'];
-  const isCompliant = executionStatus === 'COMPLIANT';
-  const statusColor = isCompliant ? '#10b981' : '#f43f5e';
+  const statusColor = executionStatus === 'COMPLIANT' ? '#10b981' : executionStatus === NOT_ASSESSED ? '#94a3b8' : '#f43f5e';
 
   return (
     <div style={{

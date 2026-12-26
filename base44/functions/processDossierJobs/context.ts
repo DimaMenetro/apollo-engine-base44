@@ -1,4 +1,5 @@
 import { NARRATIVE_SECTIONS } from './contract.ts';
+import { isSmeAssessed, smeStatusLabel, SME_CRITERIA, NOT_ASSESSED_NOTE } from '../../shared/smeValidation.ts';
 
 // ─── SYNTHESIS CONTEXT (identical full DSP + ESP context for every stage) ────
 // Phase 9 adds — never removes — context: a deterministic SOURCE INTEGRITY
@@ -157,6 +158,9 @@ export function buildSourceIntegrity(esp) {
   lines.push(issues.length
     ? `- ESP internal inconsistencies: ${issues.join('; ')}. Do not build any convergence or divergence point, personality inference or prediction on these values; name them as limitations.`
     : '- ESP internal inconsistencies: none detected by the deterministic checks.');
+  lines.push(isSmeAssessed(esp?.sme_validation)
+    ? `- ESP SME validation: assessed against the generated reading (${esp.sme_validation.question_set}) — ${esp.execution_status}.`
+    : `- ESP SME validation: NOT ASSESSED — ${NOT_ASSESSED_NOTE}. Never cite the ESP's compliance label, in either direction, as evidence about its quality.`);
   if (esp?.computed_facts) lines.push(`- Deterministically computed ESP facts (authoritative wherever the ESP text disagrees): ${factsLine(esp.computed_facts)}.`);
   return lines.join('\n');
 }
@@ -313,7 +317,7 @@ export function buildEsotericSummary(esp) {
   const parts = [];
 
   parts.push(`FIDELITY: ${esp.input_fidelity || 'UNKNOWN'}`);
-  parts.push(`EXECUTION STATUS: ${esp.execution_status || 'UNKNOWN'}`);
+  parts.push(`EXECUTION STATUS: ${smeStatusLabel(esp)}`);
   parts.push(`DATE: ${esp.date_executed || 'Unknown'}`);
 
   if (esp.inquiry_frame) parts.push(`\nINQUIRY FRAME:\n${esp.inquiry_frame}`);
@@ -324,16 +328,13 @@ export function buildEsotericSummary(esp) {
   if (esp.strategic_translation) parts.push(`\nSTRATEGIC TRANSLATION:\n${esp.strategic_translation}`);
   if (esp.limitation_statement) parts.push(`\nLIMITATION STATEMENT:\n${esp.limitation_statement}`);
 
-  if (esp.sme_validation) {
-    const v = esp.sme_validation;
-    const checks = [
-      `Astrology Governed Timing: ${v.astrology_governed_timing ? 'PASS' : 'FAIL'}`,
-      `Numerology Governed Structure: ${v.numerology_governed_structure ? 'PASS' : 'FAIL'}`,
-      `Emotional Depth Prioritized: ${v.emotional_depth_prioritized ? 'PASS' : 'FAIL'}`,
-      `Practical Translation: ${v.practical_translation_achieved ? 'PASS' : 'FAIL'}`,
-      `Generic Drift Avoided: ${v.generic_horoscope_drift_avoided ? 'PASS' : 'FAIL'}`,
-    ];
-    parts.push(`\nSME VALIDATION: ${v.execution_status || 'UNKNOWN'}\n  ${checks.join('\n  ')}`);
+  const v = esp.sme_validation;
+  if (isSmeAssessed(v)) {
+    const checks = SME_CRITERIA.map(([key, label]) =>
+      `${label}: ${v[key] ? 'PASS' : 'FAIL'}${typeof v.probabilities?.[key] === 'number' ? ` (P=${v.probabilities[key]})` : ''}`);
+    parts.push(`\nSME VALIDATION (${v.question_set}, assessed against this reading): ${v.execution_status}\n  ${checks.join('\n  ')}`);
+  } else if (v) {
+    parts.push('\nSME VALIDATION: NOT ASSESSED (see SOURCE INTEGRITY)');
   }
 
   return parts.join('\n');

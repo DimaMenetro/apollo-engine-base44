@@ -364,7 +364,7 @@
         },
         "execution_status": {
           "type": "string",
-          "description": "COMPLIANT or NONCOMPLIANT"
+          "description": "COMPLIANT or NONCOMPLIANT, mirrored from sme_validation; its presence also marks that a profile exists. An assessment of the reading only when sme_validation.question_set is present."
         },
         "date_executed": {
           "type": "string"
@@ -527,7 +527,7 @@
         },
         "sme_validation": {
           "type": "object",
-          "description": "SME Validation Check per CP-012 \u00a74.20",
+          "description": "SME Validation Check per CP-012 \u00a74.20. An assessment only when question_set is present: labels recorded before 2026-12-26 came from a generation call that never saw the reading and carry no information about it.",
           "properties": {
             "astrology_governed_timing": {
               "type": "boolean"
@@ -545,7 +545,37 @@
               "type": "boolean"
             },
             "execution_status": {
-              "type": "string"
+              "type": "string",
+              "description": "COMPLIANT when every criterion passes, otherwise NONCOMPLIANT; derived deterministically from the five criteria"
+            },
+            "question_set": {
+              "type": "string",
+              "description": "Versioned CP-012 question set that judged the generated reading (e.g. cp012-sme-v1). Absent = never assessed against the reading."
+            },
+            "probabilities": {
+              "type": "object",
+              "description": "Evaluation model's probability (0\u20131) that each criterion is met; a criterion passes at 0.5 or above",
+              "properties": {
+                "astrology_governed_timing": {
+                  "type": "number"
+                },
+                "numerology_governed_structure": {
+                  "type": "number"
+                },
+                "emotional_depth_prioritized": {
+                  "type": "number"
+                },
+                "practical_translation_achieved": {
+                  "type": "number"
+                },
+                "generic_horoscope_drift_avoided": {
+                  "type": "number"
+                }
+              }
+            },
+            "assessed_at": {
+              "type": "string",
+              "description": "ISO timestamp of the assessment"
             }
           }
         }

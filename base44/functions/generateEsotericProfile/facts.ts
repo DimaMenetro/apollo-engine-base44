@@ -7,7 +7,7 @@ import { parseBirthDate, parseBirthTime, geocodePlace, localToUtc } from './birt
 // Other bodies, house cusps beyond the angles, transits and progressions stay
 // model estimates and must be labelled approximate.
 
-export const GENERATOR_VERSION = 'esp-generator-v2';
+export const GENERATOR_VERSION = 'esp-generator-v3'; // v3: SME validation assessed against the generated reading
 
 const METHOD = 'Tropical zodiac; apparent geocentric longitudes (Meeus, Astronomical Algorithms: Sun ch. 25, Moon ch. 47); Ascendant and Midheaven from apparent sidereal time and true obliquity; birthplace via Open-Meteo geocoding; historical UTC offset from the IANA time zone database; Pythagorean numerology with master numbers 11/22/33 (Y as consonant).';
 

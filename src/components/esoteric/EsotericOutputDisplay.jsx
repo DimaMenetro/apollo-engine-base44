@@ -7,6 +7,7 @@ import CycleTimeline from './CycleTimeline';
 import ValidationDashboard from './ValidationDashboard';
 import DualNodeChart from './DualNodeChart';
 import SectionViewToggle from './SectionViewToggle';
+import { smeStatusLabel } from '@/lib/espValidation';
 
 /**
  * Sections that have a paired visual aid.
@@ -55,7 +56,7 @@ export default function EsotericOutputDisplay({ profile, esotericInputs }) {
       {/* Fidelity Meter */}
       <FidelityMeter
         fidelity={profile.input_fidelity}
-        executionStatus={profile.execution_status}
+        executionStatus={smeStatusLabel(profile)}
         dateExecuted={profile.date_executed}
       />
 
